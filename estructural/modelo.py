@@ -344,6 +344,7 @@ class Modelo:
             raise ErrorModelo("el modelo no tiene elementos")
         n = 6 * len(self.nodos)
         filas, cols, vals = [], [], []
+        ks, Ts = [], []
         f_nodal, f_equiv = np.zeros(n), np.zeros(n)
         for e in self.elementos.values():
             k, p = el.condensar(*e.matrices(), e.libres)
@@ -352,6 +353,8 @@ class Modelo:
             filas.append(np.repeat(g, 12))
             cols.append(np.tile(g, 12))
             vals.append((T.T @ k @ T).ravel())
+            ks.append(k)
+            Ts.append(T)
             np.add.at(f_equiv, g, T.T @ p)
         for nodo, f in self.cargas.items():
             f_nodal[6 * nodo - 6 : 6 * nodo] += f
@@ -367,6 +370,17 @@ class Modelo:
         rigidez = np.zeros(n)
         for (nodo, c), k in self.resortes.items():
             rigidez[6 * nodo - 6 + c] = k
+        ks, Ts = np.array(ks), np.array(Ts)
+        gs = np.array(cols).reshape(-1, 12, 12)[:, 0]
+        Ls = np.array([e.L for e in self.elementos.values()])
+
+        def internas(u):
+            """K u calculado con la deformación de cada elemento, sin el redondeo de K."""
+            d = np.einsum("eij,ej->ei", Ts, (Q @ u)[gs])
+            q = np.einsum("eij,ej->ei", ks, el.sin_movimiento_rigido(d, Ls))
+            f = np.bincount(gs.ravel(), np.einsum("eji,ej->ei", Ts, q).ravel(), n)
+            return Q.T @ f + rigidez * u
+
         Kn = (Q.T @ K @ Q + sp.diags(rigidez)).tocsr()
         fn = Q.T @ (f_nodal + f_equiv)
 
@@ -379,11 +393,20 @@ class Modelo:
             fijo[GDL.index(nombre) :: 6] = True
         a = np.flatnonzero(~fijo)
         if a.size:
-            b = fn[a] - Kn[a][:, np.flatnonzero(fijo)] @ u[fijo]
-            Ka = Kn + self._giros_sin_rigidez(Kn, fn, fijo)
-            u[a] = self._sistema(Ka[a][:, a].tocsc(), b, a)
+            Kg = self._giros_sin_rigidez(Kn, fn, fijo)
+            resolver = self._factorizar((Kn + Kg)[a][:, a].tocsc(), a)
+            # Refinamiento iterativo: K solo guía; la precisión la da el residuo.
+            for _ in range(10):
+                du = resolver((fn - internas(u) - Kg @ u)[a])
+                u[a] += du
+                if np.abs(du).max() <= 1e-10 * np.abs(u).max():
+                    break
+            if not np.abs(du).max() <= 1e-6 * np.abs(u).max():
+                raise ErrorPrecision(
+                    "la solución no converge. Suele pasar al unir elementos con rigideces muy distintas"
+                )
 
-        reaccion = Kn @ u - fn
+        reaccion = internas(u) - fn
         reaccion[~fijo] = 0.0
         # Los resortes también son apoyos: su fuerza sobre la estructura es -k u.
         reaccion -= rigidez * u
@@ -446,7 +469,8 @@ class Modelo:
             (np.concatenate(vals), (np.concatenate(filas), np.concatenate(cols))), K.shape
         ).tocsr()
 
-    def _sistema(self, K, b, activos):
+    def _factorizar(self, K, activos):
+        """Descarta mecanismos y devuelve la función que resuelve K x = b."""
         d = K.diagonal()
         if d.min() <= 1e-16 * d.max():
             self._mecanismo(int(activos[d.argmin()]))
@@ -461,9 +485,7 @@ class Modelo:
         if v @ (Ks @ v) < 1e-14:
             self._mecanismo(int(activos[np.abs(s @ v).argmax()]))
         lu = splu(Ks)
-        x = lu.solve(s @ b)
-        x += lu.solve(s @ b - Ks @ x)
-        return s @ x
+        return lambda b: s @ lu.solve(s @ b)
 
     @staticmethod
     def _mecanismo(g):

@@ -21,8 +21,9 @@ class Resultados:
         self._locales = {}
         for n, e in modelo.elementos.items():
             k, p = e.matrices()
-            d = el.recuperar(k, p, e.libres, e.T @ u[modelo._gdl(e)])
-            self._locales[n] = (d, k @ d - p)
+            d = e.T @ u[modelo._gdl(e)]
+            f = k @ el.recuperar(k, p, e.libres, el.sin_movimiento_rigido(d, e.L)) - p
+            self._locales[n] = (el.recuperar(k, p, e.libres, d), f)
 
     def desplazamiento(self, nodo):
         """[ux uy uz rx ry rz] globales."""

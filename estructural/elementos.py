@@ -109,6 +109,19 @@ def condensar(k, p, libres):
     return kc, pc
 
 
+def sin_movimiento_rigido(d, L):
+    """Desplazamientos locales (..., 12) vistos desde el nodo i, que queda en cero.
+
+    Las fuerzas no cambian, pero k @ d deja de restar números enormes casi iguales
+    cuando el elemento es muy corto o se mueve mucho sin deformarse.
+    """
+    r = np.zeros_like(d)
+    r[..., 6:] = d[..., 6:] - d[..., :6]
+    r[..., 7] -= d[..., 5] * L
+    r[..., 8] += d[..., 4] * L
+    return r
+
+
 def recuperar(k, p, libres, u):
     """Desplazamientos locales completos, con los giros propios de las articulaciones."""
     u = u.copy()
