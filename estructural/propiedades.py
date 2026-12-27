@@ -1,0 +1,120 @@
+"""Propiedades de los materiales, constantes o según la temperatura."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from .errores import ErrorModelo
+
+
+@dataclass(frozen=True)
+class Tabla:
+    """Valor que varía linealmente entre puntos y queda constante fuera de ellos."""
+
+    x: tuple[float, ...]
+    y: tuple[float, ...]
+
+    def __call__(self, x):
+        return np.interp(x, self.x, self.y)
+
+    def integral(self, x):
+        """Integral desde el primer punto hasta `x`."""
+        a, b = np.array(self.x), np.array(self.y)
+        acumulada = np.r_[0.0, np.cumsum(np.diff(a) * (b[1:] + b[:-1]) / 2)]
+        x = np.asarray(x, float)
+        i = np.clip(np.searchsorted(a, x) - 1, 0, len(a) - 1)
+        y = self(x)
+        return np.where(x <= a[0], (x - a[0]) * b[0], acumulada[i] + (x - a[i]) * (b[i] + y) / 2)
+
+    @property
+    def constante(self):
+        return min(self.y) == max(self.y)
+
+
+def tabla(nombre, v, eje="temperatura"):
+    """Convierte un número o una lista de pares (x, valor) en `Tabla`."""
+    if isinstance(v, Tabla):
+        return v
+    if np.isscalar(v):
+        pares = [(0.0, v)]
+    else:
+        try:
+            pares = [(float(a), float(b)) for a, b in v]
+        except (TypeError, ValueError):
+            raise ErrorModelo(f"{nombre} debe ser un número o una lista de pares ({eje}, valor)") from None
+    x, y = zip(*pares) if pares else ((), ())
+    if not x or not all(math.isfinite(a) for a in (*x, *y)):
+        raise ErrorModelo(f"{nombre} necesita valores finitos")
+    if any(b <= a for a, b in zip(x, x[1:])):
+        raise ErrorModelo(f"en {nombre}, los valores de {eje} deben ir en orden creciente")
+    return Tabla(tuple(map(float, x)), tuple(map(float, y)))
+
+
+@dataclass(frozen=True)
+class MaterialSolido:
+    """Propiedades de un material. Cada una es un número o una `Tabla` según la temperatura."""
+
+    E: Tabla | float | None = None
+    nu: Tabla | float = 0.3
+    densidad: Tabla | float | None = None
+    conductividad: Tabla | float | None = None
+    calor_especifico: Tabla | float | None = None
+    dilatacion: Tabla | float | None = None
+    # Temperatura desde la que se midió la dilatación; None es la del modelo sin esfuerzos.
+    T_dilatacion: float | None = None
+
+    def __post_init__(self):
+        for n in ("E", "nu", "densidad", "conductividad", "calor_especifico", "dilatacion"):
+            v = getattr(self, n)
+            if v is not None:
+                object.__setattr__(self, n, tabla(n, v))
+        for n in ("E", "conductividad", "calor_especifico"):
+            v = getattr(self, n)
+            if v is not None and min(v.y) <= 0:
+                raise ErrorModelo(f"{n} debe ser mayor que cero")
+        if not (min(self.nu.y) > -1 and max(self.nu.y) < 0.5):
+            raise ErrorModelo("nu debe ser mayor que -1 y menor que 0.5")
+        if self.densidad is not None and min(self.densidad.y) < 0:
+            raise ErrorModelo("la densidad no puede ser negativa")
+        if self.densidad is not None and not self.densidad.constante:
+            raise ErrorModelo("la densidad es constante: la masa no cambia al calentarse")
+
+    @property
+    def rho(self):
+        return self.densidad.y[0] if self.densidad else 0.0
+
+    @property
+    def elastico_constante(self):
+        return self.E.constante and self.nu.constante
+
+    def D(self, T=None):
+        """Matriz elástica (6, 6), o (elementos, 6, 6) si depende de la temperatura."""
+        if self.E is None:
+            raise ErrorModelo("falta el módulo de elasticidad E de un material")
+        if self.elastico_constante:
+            E, nu = np.array(self.E.y[0]), np.array(self.nu.y[0])
+        elif T is None:
+            raise ErrorModelo(
+                "las propiedades elásticas dependen de la temperatura; indica cuál con aplicar_temperatura"
+            )
+        else:
+            E, nu = self.E(T), self.nu(T)
+        la, mu = E * nu / ((1 + nu) * (1 - 2 * nu)), E / (2 * (1 + nu))
+        D = np.zeros((*E.shape, 6, 6))
+        D[..., :3, :3] = la[..., None, None]
+        for i in range(3):
+            D[..., i, i] += 2 * mu
+            D[..., i + 3, i + 3] = mu
+        return D
+
+    def deformacion_termica(self, T, T0):
+        """Dilatación libre al pasar de T0 a T, con el coeficiente secante de la tabla."""
+        if self.dilatacion is None:
+            raise ErrorModelo("falta la dilatación de un material para calcular con temperaturas")
+        if self.T_dilatacion is None:
+            return self.dilatacion(T) * (T - T0)
+        Td = self.T_dilatacion
+        return self.dilatacion(T) * (T - Td) - self.dilatacion(T0) * (T0 - Td)

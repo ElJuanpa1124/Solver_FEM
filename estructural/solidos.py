@@ -5,8 +5,6 @@ Los esfuerzos y deformaciones van en el orden xx, yy, zz, xy, yz, zx.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import numpy as np
 import scipy.sparse as sp
 from scipy.sparse.csgraph import connected_components
@@ -15,25 +13,11 @@ from scipy.sparse.linalg import LinearOperator, cg, splu
 from .errores import ErrorModelo, ErrorPrecision, Mecanismo
 from .formas import FORMAS
 from .malla import Malla
+from .propiedades import MaterialSolido  # noqa: F401  (se usa desde fuera)
 
 LOTE = 4000  # elementos por lote, para acotar la memoria
 DIRECTO = 30_000  # con más incógnitas conviene el método iterativo
 FORMULACIONES = ("mejorada", "bbar", "completa")
-
-
-@dataclass(frozen=True)
-class MaterialSolido:
-    E: float
-    nu: float
-    densidad: float | None = None
-
-    @property
-    def D(self):
-        la = self.E * self.nu / ((1 + self.nu) * (1 - 2 * self.nu))
-        mu = self.E / (2 * (1 + self.nu))
-        D = np.diag([2 * mu] * 3 + [mu] * 3)
-        D[:3, :3] += la
-        return D
 
 
 # ---- elementos ---------------------------------------------------------------
@@ -81,8 +65,9 @@ def _bbar(B, dN, media):
 class _Calculo:
     """Recorre los puntos de integración de un lote de elementos."""
 
-    def __init__(self, forma, X, D, formulacion):
-        self.forma, self.X, self.D = forma, X, D
+    def __init__(self, forma, X, material, formulacion, T=None, T0=0.0):
+        self.forma, self.X, self.material = forma, X, material
+        self.T, self.T0 = T, T0  # temperatura de los nodos (elementos, nodos) y sin esfuerzos
         self.formulacion = formulacion if forma.nombre == "hex8" else "completa"
         self.media = None
         if self.formulacion == "bbar":
@@ -98,42 +83,61 @@ class _Calculo:
             return B, _modos_internos(self.X, self.forma, p, det), det
         return B, None, det
 
+    def constitutiva(self, p):
+        """(D, esfuerzo térmico D·e o None) en un punto natural."""
+        if self.T is None:
+            return self.material.D(), None
+        T = self.T @ self.forma.N(p)[0]
+        D = self.material.D(T)
+        e = self.material.deformacion_termica(T, self.T0)
+        return D, e[:, None] * D[..., :3].sum(-1)
+
     def rigidez(self):
-        """(K, matriz que da los modos internos a partir de u, o None)."""
+        """(K, fuerza térmica, S, s): los modos internos valen S u + s, o None si no hay."""
         n = 3 * len(self.forma.puntos)
         ne = len(self.X)
         interna = self.formulacion == "mejorada"
         K = np.zeros((ne, n, n))
         Kua, Kaa = np.zeros((ne, n, 9)), np.zeros((ne, 9, 9))
+        f, fa = np.zeros((ne, n)), np.zeros((ne, 9))
         for p, w in zip(*self.forma.integracion):
             B, Ba, det = self.B(p)
             if det.min() <= 0:
                 raise ErrorModelo(
                     "la malla tiene elementos invertidos o aplastados; prueba con otro tamaño de elemento"
                 )
-            DB = (self.D @ B) * (det * w)[:, None, None]
+            D, st = self.constitutiva(p)
+            DB = (D @ B) * (det * w)[:, None, None]
             K += B.transpose(0, 2, 1) @ DB
+            if st is not None:
+                st = st * (det * w)[:, None]
+                f += np.einsum("eji,ej->ei", B, st)
+                if interna:
+                    fa += np.einsum("eji,ej->ei", Ba, st)
             if interna:
-                DBa = (self.D @ Ba) * (det * w)[:, None, None]
+                DBa = (D @ Ba) * (det * w)[:, None, None]
                 Kua += B.transpose(0, 2, 1) @ DBa
                 Kaa += Ba.transpose(0, 2, 1) @ DBa
         if not interna:
-            return K, None
+            return K, f, None, None
         S = -np.linalg.solve(Kaa, Kua.transpose(0, 2, 1))
-        return K + Kua @ S, S
+        s = np.linalg.solve(Kaa, fa[..., None])[..., 0]
+        return K + Kua @ S, f - np.einsum("eij,ej->ei", Kua, s), S, s
 
     def esfuerzos(self, u):
         """Esfuerzos en los nodos de cada elemento, (elementos, nodos, 6)."""
         a = None
         if self.formulacion == "mejorada":
-            a = np.einsum("eij,ej->ei", self.rigidez()[1], u)
+            _, _, S, s0 = self.rigidez()
+            a = np.einsum("eij,ej->ei", S, u) + s0
         s = []
         for p in self.forma.muestreo[0]:
             B, Ba, _ = self.B(p)
             eps = np.einsum("eij,ej->ei", B, u)
             if a is not None:
                 eps += np.einsum("eij,ej->ei", Ba, a)
-            s.append(eps @ self.D)
+            D, st = self.constitutiva(p)
+            s.append((D @ eps[..., None])[..., 0] - (0 if st is None else st))
         return np.einsum("np,pec->enc", self.forma.extrapolacion, np.array(s))
 
 
@@ -145,8 +149,8 @@ def _gdl(con):
     return (3 * con[..., None] + np.arange(3)).reshape(len(con), -1)
 
 
-def ensamblar(malla, materiales, formulacion="mejorada", aceleracion=(0, 0, 0)):
-    """Rigidez global y fuerzas de cuerpo (n, 3)."""
+def ensamblar(malla, materiales, formulacion="mejorada", aceleracion=(0, 0, 0), T=None, T0=0.0):
+    """Rigidez global y fuerzas de cuerpo y térmicas (n, 3)."""
     n = 3 * len(malla.nodos)
     K, f = sp.csr_matrix((n, n)), np.zeros((len(malla.nodos), 3))
     g = np.asarray(aceleracion, float)
@@ -154,34 +158,25 @@ def ensamblar(malla, materiales, formulacion="mejorada", aceleracion=(0, 0, 0)):
         forma, m = FORMAS[b.tipo], materiales[b.cuerpo]
         for s in _lotes(len(b.con)):
             con = b.con[s]
-            c = _Calculo(forma, malla.nodos[con], m.D, formulacion)
-            k = c.rigidez()[0]
+            c = _Calculo(forma, malla.nodos[con], m, formulacion, None if T is None else T[con], T0)
+            k, ft, _, _ = c.rigidez()
             gdl, nn = _gdl(con), k.shape[1]
             K = K + sp.coo_matrix(
                 (k.ravel(), (np.repeat(gdl, nn, 1).ravel(), np.tile(gdl, (1, nn)).ravel())), (n, n)
             ).tocsr()
-            if m.densidad and g.any():
-                np.add.at(f, con, _volumen_nodal(forma, c.X)[..., None] * m.densidad * g)
+            if T is not None:
+                np.add.at(f, con, ft.reshape(*con.shape, 3))
+            if m.rho and g.any():
+                np.add.at(f, con, volumen_nodal(forma, c.X)[..., None] * m.rho * g)
     return (K + K.T) / 2, f
 
 
-def _volumen_nodal(forma, X):
+def volumen_nodal(forma, X):
     """Integral de cada función de forma en cada elemento, (elementos, nodos)."""
-    puntos, pesos = _duffy() if forma.nombre == "tet10" else forma.integracion
     v = 0.0
-    for p, w in zip(puntos, pesos):
+    for p, w in zip(*forma.regla_masa):
         v = v + _jacobiano(X, forma.dN(p)[0])[1][:, None] * w * forma.N(p)[0]
     return v
-
-
-def _duffy():
-    """Regla de Gauss del cubo llevada al tetraedro, exacta con caras curvas."""
-    x, w = np.polynomial.legendre.leggauss(4)
-    x, w = (x + 1) / 2, w / 2
-    a, b, c = (m.ravel() for m in np.meshgrid(x, x, x, indexing="ij"))
-    wa, wb, wc = (m.ravel() for m in np.meshgrid(w, w, w, indexing="ij"))
-    puntos = np.column_stack([a, b * (1 - a), c * (1 - a) * (1 - b)])
-    return puntos, wa * wb * wc * (1 - a) ** 2 * (1 - b)
 
 
 # ---- cargas de superficie ------------------------------------------------------
@@ -395,7 +390,8 @@ def _refinar(K, b, resolver):
     return x, error
 
 
-def resolver(malla, materiales, restricciones, fuerzas, aceleracion=(0, 0, 0), formulacion="mejorada", metodo="auto"):
+def resolver(malla, materiales, restricciones, fuerzas, aceleracion=(0, 0, 0), formulacion="mejorada", metodo="auto",
+             T=None, T0=0.0):
     """Resuelve K u = f y devuelve `ResultadosSolido`."""
     if formulacion not in FORMULACIONES:
         raise ErrorModelo(f"formulacion debe ser una de {', '.join(FORMULACIONES)}")
@@ -404,12 +400,12 @@ def resolver(malla, materiales, restricciones, fuerzas, aceleracion=(0, 0, 0), f
     n = len(malla.nodos)
     Q, fijo, valor = restricciones.base()
     comprobar_apoyos(malla, Q, fijo)
-    K, f = ensamblar(malla, materiales, formulacion, aceleracion)
+    K, f = ensamblar(malla, materiales, formulacion, aceleracion, T, T0)
     f = f + fuerzas
 
-    T = sp.bsr_matrix((Q, np.arange(n), np.arange(n + 1)), (3 * n, 3 * n)).tocsr()
-    Kq = (T.T @ K @ T).tocsr()
-    fq = T.T @ f.ravel()
+    ejes = sp.bsr_matrix((Q, np.arange(n), np.arange(n + 1)), (3 * n, 3 * n)).tocsr()
+    Kq = (ejes.T @ K @ ejes).tocsr()
+    fq = ejes.T @ f.ravel()
     fijo, u = fijo.ravel(), valor.ravel().copy()
     # Las incógnitas fijas quedan como ecuaciones u = 0, para conservar los bloques 3x3.
     escala = K.diagonal().mean()
@@ -437,7 +433,7 @@ def resolver(malla, materiales, restricciones, fuerzas, aceleracion=(0, 0, 0), f
         u = u + np.where(fijo, 0.0, x)
     r = np.where(fijo, Kq @ u - fq, 0.0)
     return ResultadosSolido(
-        malla, materiales, (T @ u).reshape(-1, 3), (T @ r).reshape(-1, 3), f, formulacion
+        malla, materiales, (ejes @ u).reshape(-1, 3), (ejes @ r).reshape(-1, 3), f, formulacion, T, T0
     )
 
 
@@ -463,10 +459,11 @@ COMPONENTES = {"sx": 0, "sy": 1, "sz": 2, "sxy": 3, "syz": 4, "szx": 5}
 class ResultadosSolido:
     """Desplazamientos, reacciones y esfuerzos de un sólido resuelto."""
 
-    def __init__(self, malla: Malla, materiales, u, reacciones, fuerzas, formulacion):
+    def __init__(self, malla: Malla, materiales, u, reacciones, fuerzas, formulacion, T=None, T0=0.0):
         self.malla, self.materiales = malla, materiales
         self.u, self.reacciones, self.fuerzas = u, reacciones, fuerzas
         self._formulacion = formulacion
+        self.T, self.T0 = T, T0
         self._esfuerzos = None
 
     @property
@@ -475,17 +472,15 @@ class ResultadosSolido:
         if self._esfuerzos is None:
             self._esfuerzos = []
             for b in self.malla.bloques:
-                forma, D = FORMAS[b.tipo], self.materiales[b.cuerpo].D
-                self._esfuerzos.append(
-                    np.concatenate(
-                        [
-                            _Calculo(forma, self.malla.nodos[b.con[s]], D, self._formulacion).esfuerzos(
-                                self.u[b.con[s]].reshape(len(b.con[s]), -1)
-                            )
-                            for s in _lotes(len(b.con))
-                        ]
+                partes = []
+                for s in _lotes(len(b.con)):
+                    con = b.con[s]
+                    T = None if self.T is None else self.T[con]
+                    c = _Calculo(
+                        FORMAS[b.tipo], self.malla.nodos[con], self.materiales[b.cuerpo], self._formulacion, T, self.T0
                     )
-                )
+                    partes.append(c.esfuerzos(self.u[con].reshape(len(con), -1)))
+                self._esfuerzos.append(np.concatenate(partes))
         return self._esfuerzos
 
     def esfuerzo(self, cuerpos=None):
@@ -516,9 +511,13 @@ class ResultadosSolido:
         return salida
 
     def campo(self, nombre, cuerpos=None):
-        """Un valor por nodo: ux uy uz u, sx sy sz sxy syz szx, vm, s1 s2 s3."""
+        """Un valor por nodo: ux uy uz u T, sx sy sz sxy syz szx, vm, s1 s2 s3."""
         if nombre in ("ux", "uy", "uz"):
             return self.u[:, "xyz".index(nombre[1])].copy()
+        if nombre == "T":
+            if self.T is None:
+                raise ErrorModelo("el modelo se resolvió sin temperaturas")
+            return self.T.copy()
         if nombre == "u":
             return np.linalg.norm(self.u, axis=1)
         s = self.esfuerzo(cuerpos)
@@ -547,7 +546,7 @@ class ResultadosSolido:
         v = 0.0
         for b in self.malla.bloques:
             for s in _lotes(len(b.con)):
-                v += _volumen_nodal(FORMAS[b.tipo], self.malla.nodos[b.con[s]]).sum()
+                v += volumen_nodal(FORMAS[b.tipo], self.malla.nodos[b.con[s]]).sum()
         return float(v)
 
     def equilibrio(self):
@@ -557,32 +556,14 @@ class ResultadosSolido:
 
     def guardar_vtk(self, archivo):
         """Escribe la malla y los resultados para abrirlos en ParaView."""
-        tipos = {"tet4": 10, "tet10": 24, "hex8": 12, "hex20": 25, "pri6": 13, "pri15": 26}
-        # VTK ordena distinto algunos nodos intermedios.
-        orden = {
-            "tet10": [0, 1, 2, 3, 4, 5, 6, 7, 9, 8],
-            "hex20": [*range(8), 8, 11, 13, 9, 16, 18, 19, 17, 10, 12, 14, 15],
-            "pri15": [*range(6), 6, 9, 7, 12, 14, 13, 8, 10, 11],
-        }
-        m = self.malla
-        s = self.esfuerzo()
+        m, s = self.malla, self.esfuerzo()
         with open(archivo, "w", encoding="ascii") as a:
-            a.write("# vtk DataFile Version 3.0\nestructural\nASCII\nDATASET UNSTRUCTURED_GRID\n")
-            a.write(f"POINTS {len(m.nodos)} double\n")
-            np.savetxt(a, m.nodos, "%.10g")
-            a.write(f"CELLS {m.elementos} {sum(b.con.size + len(b.con) for b in m.bloques)}\n")
-            for b in m.bloques:
-                con = b.con[:, orden.get(b.tipo, slice(None))]
-                np.savetxt(a, np.hstack([np.full((len(con), 1), con.shape[1]), con]), "%d")
-            a.write(f"CELL_TYPES {m.elementos}\n")
-            for b in m.bloques:
-                np.savetxt(a, np.full(len(b.con), tipos[b.tipo]), "%d")
-            a.write(f"CELL_DATA {m.elementos}\nSCALARS cuerpo int 1\nLOOKUP_TABLE default\n")
-            for b in m.bloques:
-                np.savetxt(a, np.full(len(b.con), b.cuerpo), "%d")
+            m.escribir_vtk(a)
             a.write(f"POINT_DATA {len(m.nodos)}\nVECTORS desplazamiento double\n")
             np.savetxt(a, self.u, "%.10g")
             campos = {"von_mises": von_mises(s), **{k: s[:, i] for k, i in COMPONENTES.items()}}
+            if self.T is not None:
+                campos["temperatura"] = self.T
             for nombre, v in campos.items():
                 a.write(f"SCALARS {nombre} double 1\nLOOKUP_TABLE default\n")
                 np.savetxt(a, v, "%.10g")

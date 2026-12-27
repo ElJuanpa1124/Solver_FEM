@@ -208,22 +208,22 @@ BIEN  Exacta: esfuerzo uniforme en malla irregular de tet4 (4 valores)
         error máximo de u                        0  referencia            0
         sx mínimo y máximo[1]                    1  referencia            1
         sx mínimo y máximo[2]                    1  referencia            1
-        otros esfuerzos                8.30327e-16  referencia            0
+        otros esfuerzos                8.53712e-16  referencia            0
 BIEN  Exacta: esfuerzo uniforme en malla irregular de tet10 (4 valores)
         error máximo de u              7.11508e-16  referencia            0
         sx mínimo y máximo[1]                    1  referencia            1
         sx mínimo y máximo[2]                    1  referencia            1
-        otros esfuerzos                9.29005e-15  referencia            0
+        otros esfuerzos                9.32911e-15  referencia            0
 BIEN  Exacta: esfuerzo uniforme en malla irregular de hex8 (4 valores)
         error máximo de u              1.18585e-16  referencia            0
         sx mínimo y máximo[1]                    1  referencia            1
         sx mínimo y máximo[2]                    1  referencia            1
-        otros esfuerzos                1.32346e-15  referencia            0
+        otros esfuerzos                1.24761e-15  referencia            0
 BIEN  Exacta: esfuerzo uniforme en malla irregular de hex20 (4 valores)
         error máximo de u              5.92923e-16  referencia            0
         sx mínimo y máximo[1]                    1  referencia            1
         sx mínimo y máximo[2]                    1  referencia            1
-        otros esfuerzos                6.98903e-15  referencia            0
+        otros esfuerzos                6.98525e-15  referencia            0
 BIEN  Exacta: esfuerzo uniforme en malla irregular de pri6 (4 valores)
         error máximo de u              1.18585e-16  referencia            0
         sx mínimo y máximo[1]                    1  referencia            1
@@ -276,3 +276,44 @@ BIEN  Columna colgada con peso propio (3 valores)
 BIEN  Presión de agua sobre un muro (carga variable) (2 valores)
         empuje                               44145  referencia        44145
         momento en la base                   44145  referencia        44145
+BIEN  Pared de dos materiales con convección en las dos caras (4 valores)
+        T de la junta                      172.574  referencia      172.574
+        T exterior                         87.8108  referencia      87.8108
+        flujo mínimo y máximo[1]                 1  referencia            1
+        flujo mínimo y máximo[2]                 1  referencia            1
+BIEN  Tubo con temperaturas fijas en sus paredes (2 valores)
+        T en r = 0.14                      178.676  referencia      178.643
+        calor total                        4532.51  referencia      4532.36
+BIEN  NAFEMS T4: conducción con convección en dos caras (1 valores)
+        T en E                             18.2718  referencia         18.3
+BIEN  Conductividad según la temperatura y calor generado (4 valores)
+        T en x = 0.05                      105.317  referencia      105.317
+        T en x = 0.1                       92.7827  referencia      92.7827
+        T en x = 0.15                      60.2418  referencia      60.2418
+        calor que sale                          16  referencia           16
+BIEN  NAFEMS T3: transitorio con temperatura senoidal (1 valores)
+        T en x = 0.08                      36.5841  referencia         36.6
+BIEN  Placa que se enfría por convección, transitorio (2 valores)
+        T en la pared aislada              390.813  referencia      390.813
+        T en la superficie                  262.17  referencia      262.171
+BIEN  Calor específico según la temperatura: se conserva la energía (1 valores)
+        T final                                250  referencia          250
+BIEN  Dilatación libre: se deforma sin esfuerzos (8 valores)
+        ux hex8                             0.0026  referencia       0.0026
+        von Mises/(E a dT) hex8        7.71096e-15  referencia            0
+        ux hex20                            0.0026  referencia       0.0026
+        von Mises/(E a dT) hex20       3.02217e-14  referencia            0
+        ux tet4                             0.0026  referencia       0.0026
+        von Mises/(E a dT) tet4        3.79358e-15  referencia            0
+        ux tet10                            0.0026  referencia       0.0026
+        von Mises/(E a dT) tet10       2.27255e-14  referencia            0
+BIEN  Barra empotrada en los extremos y calentada, con E según la temperatura (2 valores)
+        sx[1]                                 -450  referencia         -450
+        sx[2]                                 -450  referencia         -450
+BIEN  Barra con gradiente: temperatura calculada, E y dilatación según la temperatura (1 valores)
+        fuerza en el apoyo             5.16966e+08  referencia  5.16966e+08
+BIEN  Tubo con gradiente radial: esfuerzos térmicos de Timoshenko (2 valores)
+        menor principal interior      -3.02407e+08  referencia -3.02947e+08
+        circunferencial exterior       1.33645e+08  referencia  1.33033e+08
+BIEN  Placa bimetálica calentada (Timoshenko) (1 valores)
+        flecha del extremo              0.00749822  referencia       0.0075

@@ -46,6 +46,23 @@ def _prisma(nt, nz):
     return p, np.array([a * z for z in wz for a in wt])
 
 
+def _tetraedro14():
+    """Regla de 14 puntos, exacta hasta grado 5."""
+    p, w = [], []
+    for a, peso in ((0.3108859192633006, 0.11268792571801585), (0.09273525031089123, 0.07349304311636195)):
+        c = np.full((4, 4), a)
+        np.fill_diagonal(c, 1 - 3 * a)
+        p += list(c[:, 1:])
+        w += [peso / 6] * 4
+    a = 0.04550370412564965
+    for i, j in ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)):
+        c = np.full(4, 0.5 - a)
+        c[[i, j]] = a
+        p.append(c[1:])
+        w.append(0.04254602077708147 / 6)
+    return np.array(p), np.array(w)
+
+
 def _tetraedro():
     a, b = (5 - 5**0.5) / 20, (5 + 3 * 5**0.5) / 20
     p = np.full((4, 3), a)
@@ -89,6 +106,11 @@ class Forma:
             m[:, d] = np.maximum(m[:, d] - 1, 0)
             salida.append((ex[:, d] * np.prod(p[:, None, :] ** m[None], axis=2)) @ self._inversa)
         return np.stack(salida, -1)
+
+    @cached_property
+    def regla_masa(self):
+        """Regla que integra bien productos de dos funciones de forma."""
+        return {"tet4": _tetraedro, "tet10": _tetraedro14}.get(self.nombre, lambda: self.integracion)()
 
     @cached_property
     def extrapolacion(self):

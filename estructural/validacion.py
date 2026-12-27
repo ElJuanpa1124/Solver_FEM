@@ -298,7 +298,9 @@ def ejecutar():
     """Devuelve [(titulo, filas)] con todos los casos calculados."""
     from .validacion_solidos import CASOS as SOLIDOS
 
-    return [(titulo, f()) for titulo, f in (*CASOS, *SOLIDOS)]
+    from .validacion_termica import CASOS as TERMICOS
+
+    return [(titulo, f()) for titulo, f in (*CASOS, *SOLIDOS, *TERMICOS)]
 
 
 def reporte(detalle=False):
