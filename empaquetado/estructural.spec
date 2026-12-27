@@ -26,7 +26,7 @@ consola = Analysis(
 )
 # VTK importa esos módulos por su nombre al usarlos.
 ventana = Analysis(
-    ["lanzador_app.py"], pathex=[raiz], datas=[(os.path.join(raiz, "ejemplos", "*.py"), "ejemplos")],
+    ["lanzador_app.py"], pathex=[raiz], datas=[(os.path.join(raiz, "ejemplos", "*.py"), "ejemplos"), (os.path.join(raiz, "docs"), "docs")],
     hiddenimports=collect_submodules("vtkmodules.util") + collect_submodules("vtkmodules.numpy_interface"),
     excludes=["tkinter", "pytest", "gmsh", "pyamg", "IPython"],
 )
