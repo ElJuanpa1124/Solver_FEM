@@ -383,7 +383,15 @@ class Modelo:
         a = np.flatnonzero(~fijo)
         if a.size:
             Kg = self._giros_sin_rigidez(Kn, fn, fijo)
-            resolver = self._factorizar((Kn + Kg)[a][:, a].tocsc(), a)
+
+            def energia(v):
+                """v K v calculado como en `internas`, exacto aunque v sea casi un movimiento rígido."""
+                x = np.zeros(n)
+                x[a] = v
+                d = el.sin_movimiento_rigido(np.einsum("eij,ej->ei", Ts, (Q @ x)[gs]), Ls)
+                return np.einsum("ei,eij,ej->", d, ks, d) + rigidez @ x**2 + x @ (Kg @ x)
+
+            resolver = self._factorizar((Kn + Kg)[a][:, a].tocsc(), a, energia)
             # Refinamiento iterativo: K solo guía; la precisión la da el residuo.
             for _ in range(10):
                 du = resolver((fn - internas(u) - Kg @ u)[a])
@@ -458,7 +466,7 @@ class Modelo:
             (np.concatenate(vals), (np.concatenate(filas), np.concatenate(cols))), K.shape
         ).tocsr()
 
-    def _factorizar(self, K, activos):
+    def _factorizar(self, K, activos, energia):
         """Descarta mecanismos y devuelve la función que resuelve K x = b."""
         d = K.diagonal()
         if d.min() <= 1e-16 * d.max():
@@ -471,7 +479,9 @@ class Modelo:
         for _ in range(30):
             v = lu.solve(v / np.linalg.norm(v))
         v /= np.linalg.norm(v)
-        if v @ (Ks @ v) < 1e-14:
+        # Con miles de vigas en cadena ese valor es menor que el redondeo de K y no es un mecanismo:
+        # por eso la energía se calcula elemento por elemento.
+        if energia(s @ v) < 1e-18:
             self._mecanismo(int(activos[np.abs(s @ v).argmax()]))
         lu = splu(Ks)
         return lambda b: s @ lu.solve(s @ b)
