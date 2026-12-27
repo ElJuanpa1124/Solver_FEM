@@ -76,7 +76,8 @@ class Serie:
         if self.fija:
             return self.tabla.y[0]
         if t is None:
-            raise ErrorModelo(f"{self.nombre} cambia con el tiempo; usa resolver_transitorio")
+            otro = ", o indica segun si depende de la temperatura" if self.nombre == "h" else ""
+            raise ErrorModelo(f"{self.nombre} cambia con el tiempo; usa resolver_transitorio{otro}")
         return self._comprobar(float(self._f(t)))
 
     def media(self, a, b):
@@ -101,28 +102,36 @@ class Pelicula:
     def __init__(self, h, segun):
         if segun not in self.MODOS:
             raise ErrorModelo('segun debe ser "tiempo", "superficie", "pelicula" o "diferencia"')
-        self.segun = segun
+        self.segun, self._referencias = segun, {}
         self.tabla = None if callable(h) else tabla("h", h)
         self._f = h if callable(h) else self.tabla
-        if self.tabla:
-            self._comprobar(np.array(self.tabla.y))
-
-    @staticmethod
-    def _comprobar(h):
-        if not np.isfinite(h).all():
-            raise ErrorModelo("h debe ser un número finito")
-        if (h < 0).any():
+        if self.tabla and min(self.tabla.y) < 0:
             raise ErrorModelo("h no puede ser negativo")
-        return h
 
-    def _valor(self, x):
+    def _evaluar(self, x):
+        if self.tabla:
+            return self.tabla(x)
         try:
-            h = np.asarray(self._f(x), float)
+            h = np.asarray(self._f(x.copy()), float)
             if h.shape not in ((), x.shape):
                 raise ValueError
-        except (TypeError, ValueError):  # la función solo acepta un número a la vez
-            h = np.array([float(self._f(float(v))) for v in x.ravel()]).reshape(x.shape)
-        return self._comprobar(np.broadcast_to(h, x.shape))
+        except Exception:  # puede ser una función que solo acepta un número a la vez
+            try:
+                h = np.array([float(self._f(float(v))) for v in x.ravel()]).reshape(x.shape)
+            except Exception as e:
+                raise ErrorModelo(f"la función de h no da un número con temperaturas como {x.flat[0]:.4g}: {e}") from e
+        return np.broadcast_to(h, x.shape)
+
+    def _valor(self, x):
+        """h en `x`. Si sale negativo cuenta como cero: puede pasar a medio cálculo y no en la solución."""
+        h = self._evaluar(x)
+        malo = ~np.isfinite(h)
+        if malo.any():
+            raise ErrorModelo(f"h debe ser un número finito; no lo es con {self._nombre()} {x[malo][0]:.4g}")
+        return np.maximum(h, 0.0)
+
+    def _nombre(self):
+        return "una diferencia de" if self.segun == "diferencia" else "una temperatura de"
 
     def _argumento(self, T, Ta):
         return {"superficie": T, "pelicula": (T + Ta) / 2, "diferencia": np.abs(T - Ta)}[self.segun]
@@ -130,12 +139,24 @@ class Pelicula:
     def __call__(self, T, Ta):
         return self._valor(self._argumento(T, Ta))
 
+    def revisar(self, T, Ta):
+        """Comprueba que h no sea negativo en la solución."""
+        x = self._argumento(T, Ta)
+        mal = self._evaluar(x) < 0
+        if mal.any():
+            raise ErrorModelo(f"h no puede ser negativo; lo es con {self._nombre()} {x[mal][0]:.4g}")
+
     def pendiente(self, T, Ta):
         """Derivada de h (T - Ta) respecto a T, sin bajar de una parte de h para no perder la sujeción."""
         x = self._argumento(T, Ta)
-        paso = 1e-4 * (1 + np.abs(x))
         h = self._valor(x)
-        dh = (self._valor(x + paso) - h) / paso
+        if self.tabla:
+            a, b = np.array(self.tabla.x), np.array(self.tabla.y)
+            tramos = np.r_[0.0, np.diff(b) / np.diff(a), 0.0]
+            dh = tramos[np.searchsorted(a, x, side="right")]
+        else:
+            paso = 1e-4 * (1 + np.abs(x))
+            dh = (self._valor(x + paso) - h) / paso
         dx = {"superficie": 1.0, "pelicula": 0.5, "diferencia": np.sign(T - Ta)}[self.segun]
         return np.maximum(h + dh * dx * (T - Ta), np.maximum(0.1 * h, 1e-6 * self.referencia(Ta)))
 
@@ -143,8 +164,26 @@ class Pelicula:
         """Un valor representativo de h, para empezar a iterar."""
         if self.tabla:
             return max(self.tabla.y)
-        lejos = np.array([1.0, 10.0, 100.0]) + (0.0 if self.segun == "diferencia" else Ta)
-        return float(self._valor(lejos).max())
+        if Ta not in self._referencias:
+            self._referencias[Ta] = self._muestrear(0.0 if self.segun == "diferencia" else Ta)
+        return self._referencias[Ta]
+
+    def _muestrear(self, base):
+        """El mayor h cerca del fluido; donde la función no sirve se ignora, quizá nunca llegue ahí."""
+        valores = []
+        for d in (0.0, 1.0, 10.0, 100.0, 1000.0):
+            if d == 1000.0 and valores and max(valores) > 0:
+                break
+            try:
+                with np.errstate(all="ignore"):
+                    h = float(self._evaluar(np.array([base + d]))[0])
+            except ErrorModelo:
+                continue
+            if math.isfinite(h):
+                valores.append(h)
+        if valores and max(valores) < 0:
+            raise ErrorModelo("h no puede ser negativo")
+        return max(valores, default=0.0) or 1.0
 
 
 @dataclass(frozen=True)

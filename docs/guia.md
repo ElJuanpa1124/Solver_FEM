@@ -126,6 +126,6 @@ Con `--validar --detalle` en lugar del modelo, repite la comparación con soluci
 - Solo análisis estático lineal: sin plasticidad, grandes desplazamientos, pandeo ni vibraciones.
 - Sin contacto con separación o fricción.
 - Sin radiación.
-- Si la conductividad cambia muchísimo en pocos grados, el cálculo se detiene con un error.
+- Si la conductividad o el coeficiente de convección cambian muchísimo en pocos grados, el cálculo se detiene con un error.
 
 Comprueba siempre las reacciones y el orden de magnitud con un cálculo a mano antes de usar un resultado.

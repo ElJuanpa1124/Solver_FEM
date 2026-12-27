@@ -318,3 +318,46 @@ def test_errores_de_h_segun_la_temperatura(m):
     m.conveccion(cara, 0.0, 20.0, segun="diferencia")
     with pytest.raises(ErrorModelo, match="indeterminada"):
         m.resolver_termico()
+
+
+@pytest.mark.parametrize("segun", ["superficie", "diferencia"])
+@pytest.mark.parametrize(
+    "pares, q",
+    [([(0, 0), (10, 0), (50, 50)], 30.0), ([(0, 0), (50, 0), (60, 50)], 300.0), ([(0, 0), (150, 0), (1150, 100)], 40.0)],
+)
+def test_conveccion_que_empieza_a_cierta_temperatura(m, pares, q, segun):
+    """Con h = 0 en un tramo solo hay sujeción más allá de él."""
+    cubo(m, hexa=True)
+    m.flujo_calor(m.caras(z="min"), q)
+    m.conveccion(m.caras(z="max"), pares, 20.0, segun=segun)
+    T = m.resolver_termico().en((0.5, 0.5, 1))
+    x = T if segun == "superficie" else T - 20
+    assert np.interp(x, *zip(*pares)) * (T - 20) == pytest.approx(q, rel=1e-5)
+
+
+def test_funciones_de_h_poco_comunes(m):
+    cubo(m, hexa=True)
+
+    def cambia_su_argumento(T):
+        T[T < 50] = 50
+        return 0.1 * T
+
+    casos = [
+        (cambia_su_argumento, lambda T: 0.1 * np.maximum(T, 50), 100.0),
+        (lambda T: 20 - 0.2 * T, lambda T: 20 - 0.2 * T, 100.0),  # negativa lejos de la solución
+        (lambda T: np.where(T < 150, 0, 0.1 * (T - 150)), lambda T: 0.1 * (T - 150), 400.0),
+    ]
+    for h, real, q in casos:
+        m.quitar_cargas_termicas()
+        m.flujo_calor(m.caras(z="min"), q)
+        m.conveccion(m.caras(z="max"), h, 20.0, segun="superficie")
+        T = m.resolver_termico().en((0.5, 0.5, 1))
+        assert real(T) * (T - 20) == pytest.approx(q, rel=1e-5)
+    m.quitar_cargas_termicas()
+    m.conveccion(m.caras(z="max"), lambda T: "mucho", 20.0, segun="superficie")
+    with pytest.raises(ErrorModelo, match="función de h"):
+        m.resolver_termico()
+    m.quitar_cargas_termicas()
+    m.conveccion(m.caras(z="max"), [(0, 5), (50, 12)], 20.0)
+    with pytest.raises(ErrorModelo, match="indica segun"):
+        m.resolver_termico()

@@ -185,16 +185,22 @@ class _Superficie:
                 dA.append(np.linalg.norm(np.cross(t[..., 0], t[..., 1]), axis=1) * w)
             self.lotes.append((con, forma.N(forma.integracion[0]), np.stack(dA, 1)))
 
-    def calor(self, T, Ta):
-        """Calor que sale por cada nodo."""
+    def calor(self, T, Ta, parte=0.0):
+        """Calor que sale por cada nodo. `parte` es cuánto del coeficiente de referencia se mezcla con h."""
+        fija = parte * self.h.referencia(Ta) if parte else 0.0
         q = np.zeros(self.n)
         for con, N, dA in self.lotes:
             Ts = T[con] @ N.T
-            np.add.at(q, con, (self.h(Ts, Ta) * (Ts - Ta) * dA) @ N)
+            np.add.at(q, con, (((1 - parte) * self.h(Ts, Ta) + fija) * (Ts - Ta) * dA) @ N)
         return q
 
-    def matriz(self, T, Ta):
-        return self._matriz(lambda Ts: self.h.pendiente(Ts, Ta), T)
+    def matriz(self, T, Ta, parte=0.0):
+        fija = parte * self.h.referencia(Ta) if parte else 0.0
+        return self._matriz(lambda Ts: (1 - parte) * self.h.pendiente(Ts, Ta) + fija, T)
+
+    def revisar(self, T, Ta):
+        for con, N, _ in self.lotes:
+            self.h.revisar(T[con] @ N.T, Ta)
 
     def matriz_inicial(self, Ta):
         h = self.h.referencia(Ta)
@@ -215,11 +221,15 @@ class _Peliculas:
     def __init__(self, pr, a=None, b=None):
         self.pares = [(s, s.ambiente() if b is None else s.ambiente.media(a, b)) for s in pr.peliculas]
 
-    def calor(self, T):
-        return sum(s.calor(T, Ta) for s, Ta in self.pares) if self.pares else 0.0
+    def calor(self, T, parte=0.0):
+        return sum(s.calor(T, Ta, parte) for s, Ta in self.pares) if self.pares else 0.0
 
-    def matriz(self, T):
-        return self._suma(s.matriz(T, Ta) for s, Ta in self.pares)
+    def matriz(self, T, parte=0.0):
+        return self._suma(s.matriz(T, Ta, parte) for s, Ta in self.pares)
+
+    def revisar(self, T):
+        for s, Ta in self.pares:
+            s.revisar(T, Ta)
 
     def matriz_inicial(self):
         return self._suma(s.matriz_inicial(Ta) for s, Ta in self.pares)
@@ -356,7 +366,7 @@ def _newton(residuo, tangente, T, fijo, consejo, sistema=None):
                     mejor = no, otra, ro
             _, nueva, rn = mejor
         T, r = nueva, rn
-    raise ErrorPrecision(f"las propiedades según la temperatura no convergen; {consejo}")
+    raise ErrorPrecision(f"las propiedades o la convección según la temperatura no convergen; {consejo}")
 
 
 def _comprobar_sujecion(malla, fijo, H):
@@ -392,13 +402,27 @@ def permanente(pr: Problema):
     red = _Red(pr.malla, pr.materiales)
     T = _Lineal(red.conduccion(T) + H0, fijo)(f0, valor, T)
     if not pr.lineal:
-        consejo = "alguna cambia muy de golpe con la temperatura: suaviza su tabla o usa una malla más fina"
+        consejo = "alguna cambia muy de golpe con la temperatura: suaviza su tabla"
+        consejo += "" if pr.peliculas else " o usa una malla más fina"
 
-        def tangente(T):
-            K = red.conduccion(T) + H
-            return K + pel.matriz(T) if pr.peliculas else K
+        def resolver(T, parte=0.0):
+            def tangente(T):
+                K = red.conduccion(T) + H
+                return K + pel.matriz(T, parte) if pr.peliculas else K
 
-        T, _ = _newton(lambda T: red.calor(T) + H @ T + pel.calor(T) - f, tangente, T, fijo, consejo)
+            return _newton(lambda T: red.calor(T) + H @ T + pel.calor(T, parte) - f, tangente, T, fijo, consejo)[0]
+
+        inicio = T
+        try:
+            T = resolver(inicio)
+        except ErrorPrecision:
+            if not pr.peliculas:
+                raise
+            # Pasa poco a poco del coeficiente de referencia, con el que siempre hay sujeción, al real.
+            T = inicio
+            for parte in (*0.4 ** np.arange(12), 0.0):
+                T = resolver(T, parte)
+        pel.revisar(T)
     r = np.where(fijo, red.calor(T) + H @ T + pel.calor(T) - f, 0.0)
     return ResultadosTermicos(pr, np.array([0.0]), T[None], r[None], False)
 
@@ -452,6 +476,7 @@ def transitorio(pr: Problema, inicial, duracion, pasos, metodo="euler", guardar=
                 consejo,
                 sistema,
             )
+        pel.revisar(T)
         limites.revisar(T, tiempos[i - 1], tiempos[i])
         if T.max() > pico[0]:
             pico = float(T.max()), float(tiempos[i])
