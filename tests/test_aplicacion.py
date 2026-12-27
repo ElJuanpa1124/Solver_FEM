@@ -59,6 +59,7 @@ def test_no_inserta_donde_no_puede():
 
 def test_nombres_y_modelo():
     assert guion.nombre_libre("caja = 1\ncaja2 = 3", "caja") == "caja3"
+    assert guion.nombre_libre('m.analisis("caja")  # caja', "caja") == "caja"
     assert guion.variable_del_modelo("from e import Modelo\nq = Modelo('plano')") == ("q", "barras")
     assert guion.variable_del_modelo("a = (") is None
 
@@ -128,7 +129,10 @@ def esperar(v, segundos=60):
 
 def comando(v, titulo, **campos):
     lista = catalogo.SOLIDO if v.comandos.tipo == "solido" else catalogo.BARRAS
-    v.comandos.elegir(next(k for k in lista if k.titulo == titulo))
+    k = next(k for k in lista if k.titulo == titulo)
+    if v.comandos.tipo == "solido" and v.apartado not in k.apartados:
+        v.poner_apartado(k.apartados[0])
+    v.comandos.elegir(k)
     for c, e in zip(v.comandos.comando.campos, v.comandos.entradas):
         if c.etiqueta in campos:
             e.setText(campos[c.etiqueta])
@@ -192,6 +196,7 @@ def test_la_seleccion_no_pasa_a_otra_vista(ventana):
     )
     esperar(v)
     comando(v, "Presión")
+    esperar(v)
     v.vista.elegir([next(x for x, e in v._modelo()["expresiones"].items() if "((35, 10, 2.5)" in e)])
     v._selecciono()
     assert "((35, 10, 2.5)" in v.comandos.entradas[0].text() and "coordenadas fijas" in v.estado.text()
@@ -303,6 +308,102 @@ def test_ejemplos_en_la_ventana(ventana, nombre):
     v._pintar()
 
 
+def test_termico_y_estructural_por_separado(ventana):
+    v = ventana
+    v._cargar(
+        "from estructural import ModeloSolido\nm = ModeloSolido()\nc = m.caja((0, 0, 0), (4, 1, 1))\n"
+        "m.material('x', 200e9, 0.3, conductividad=50, dilatacion=1e-5)\n",
+        None,
+    )
+    esperar(v)
+    assert not v.mallar.isEnabled()
+    for titulo, campos in (
+        ("Ajustes generales", {"Tamaño del elemento": "0.6"}),
+        ("Temperatura fija", {"Zona": 'm.caras(x="min")', "Temperatura": "100"}),
+        ("Temperatura fija", {"Zona": 'm.caras(x="max")', "Temperatura": "20"}),
+    ):
+        v.poner_apartado("termico")
+        comando(v, titulo, **campos)
+        v.comandos._agregar(), esperar(v)
+    v.mallar.trigger(), esperar(v)
+    assert v.que.currentText() == "Malla" and not v.hecho["estructural"]["mallas"]
+    comando(v, "Temperatura permanente")
+    v.comandos._agregar(), esperar(v)
+    assert v.que.currentText() == "Resultado: termico" and not v.aviso.isVisible()
+    v.poner_apartado("estructural")
+    comando(v, "Ajustes generales", **{"Tamaño del elemento": "0.35"})
+    v.comandos._agregar(), esperar(v)
+    comando(v, "Apoyo", Zona='m.caras(x="min")')
+    v.comandos._agregar(), esperar(v)
+    # El botón escribe el paso en el script, interpola y muestra las temperaturas en la otra malla.
+    v.pasar.trigger()
+    assert v.dialogo.isVisible() and not v.dialogo.campos["tiempo"].isVisible()
+    v.dialogo.campos["sin_esfuerzos"].setText("frío (")
+    v.dialogo.campos["aceptar"]()
+    assert v.dialogo.isVisible()
+    v.dialogo.campos["sin_esfuerzos"].setText("20")
+    v.dialogo.campos["aceptar"](), esperar(v)
+    assert v.escena["error"] is None and v.que.currentText() == "Resultado: Temperatura interpolada"
+    (r,) = v.hecho["estructural"]["resultados"]
+    assert r["campos"]["T"] == pytest.approx(100 - 20 * r["malla"]["puntos"][:, 0])
+    comando(v, "Análisis estructural")
+    v.comandos._agregar(), esperar(v)
+    assert v.escena["error"] is None and "ya calculadas" in v._texto_corrida
+    codigo = v.editor.codigo()
+    exec(compile(codigo, "x", "exec"), {"__name__": "x"})
+    # Cambiar lo estructural no invalida lo térmico; cambiar lo térmico, sí.
+    v.editor.poner(codigo.replace("0.35", "0.4"))
+    assert v.aviso.isVisible()
+    v.poner_apartado("termico")
+    assert v.que.currentText() == "Resultado: termico" and not v.aviso.isVisible()
+    v.editor.poner(codigo.replace(", 100)", ", 90)"))
+    assert v.aviso.isVisible()
+
+
+def test_resaltar_filtrar_y_contar_cuerpos(ventana):
+    v = ventana
+    v._cargar(
+        "from estructural import ModeloSolido\nm = ModeloSolido()\nplaca = m.caja((0, 0, 0), (4, 4, 1))\n"
+        "perno1 = m.cilindro((1, 1, 1), 'z', 0.3, 2)\nperno2 = m.cilindro((3, 3, 1), 'z', 0.3, 2)\n"
+        "m.material('acero', 200e9, 0.3)\nm.material('bronce', 100e9, 0.3)\n"
+        "m.asignar('acero', placa, perno1)\nm.asignar('bronce', perno2)\n",
+        None,
+    )
+    esperar(v)
+    comando(v, "Restar")
+    filas = v._rama_cuerpos()
+    filas[1].setSelected(True)
+    assert v.vista.seleccion == [(3, 1)] and v.vista._actores["caras"].prop.opacity < 1
+    assert "Cuerpo perno1 (volumen 0.56" in v.mensajes.toPlainText().split("\n")[-2]
+    assert v.comandos.entradas[0].currentText() == "perno1"
+    v.filtro.setText("PERNO")
+    assert [f.isHidden() for f in filas] == [True, False, False]
+    v.todos.click()
+    assert v.vista.seleccion == [(3, 1), (3, 2)]
+    v.filtro.setText("bronce")
+    v.todos.click()
+    assert v.vista.seleccion == [(3, 2)] and "perno1" in v.mensajes.toPlainText().split("\n")[-2]
+    v.filtro.setText("")
+    # Un clic en la vista elige el cuerpo y lo marca en la lista.
+    v.limpiar.click()
+    assert v.vista._actores["caras"].prop.opacity == 1 and not v.arbol.selectedItems()
+    v.vista.view_xy()
+    v.vista.render()
+    p = v.vista._proyectar(np.array([[2.0, 2, 1], [3, 3, 3]]))[0]
+    v.vista.clic(*p[0]), v.vista.clic(*p[1])
+    assert v.vista.seleccion == [(3, 0), (3, 2)] and filas[0].isSelected() and filas[2].isSelected()
+    # En un comando de caras, un cuerpo vale por todas sus caras.
+    v.poner_apartado("estructural")
+    comando(v, "Presión")
+    filas = v._rama_cuerpos()
+    filas[2].setSelected(True)
+    assert v.comandos.entradas[0].text() == "m.caras(perno2)"
+    v.seleccionar.setCurrentText("Caras")
+    v.vista.clic(*p[0])
+    assert v.vista.seleccion[0][0] == 2 and not v.arbol.selectedItems()
+    assert "Cara m.caras(" in v.mensajes.toPlainText() and "de placa)" in v.mensajes.toPlainText()
+
+
 def test_probar_no_se_queda_esperando_si_falta_el_archivo(ventana, tmp_path):
     from estructural.aplicacion.ventana import _probar
 
@@ -319,3 +420,29 @@ def test_la_guia_cabe_y_se_cierra_con_la_ventana(ventana):
     ventana.editor.document().setModified(False)
     ventana.close()
     assert not g.isVisible()
+
+
+# ---- apartados del script ---------------------------------------------------------------
+def test_cada_orden_va_en_su_apartado():
+    codigo = "m = X()\nc = m.caja()\n"
+    for orden, lugar, apartado in (
+        ("r = m.resolver()", "final", "estructural"),
+        ("t = m.resolver_termico()", "final", "termico"),
+        ("m.mallado(1)", "modelo", "termico"),
+        ("m.mallado(2)", "modelo", "estructural"),
+        ("d = m.esfera()", "modelo", "geometria"),
+    ):
+        codigo, n = guion.insertar(codigo, orden, lugar, "m", apartado)
+        assert codigo.split("\n")[n - 1] == orden
+    for sin_esfuerzos in (20, 30):
+        codigo, n = guion.poner_temperatura(codigo, f"m.aplicar_temperatura(t, {sin_esfuerzos})", "m")
+        assert codigo.split("\n")[n - 1].endswith(f"{sin_esfuerzos})")
+    ordenes = [x for x in codigo.split("\n") if x and not x.startswith("#")]
+    assert ordenes == [
+        "m = X()", "c = m.caja()", "d = m.esfera()",
+        'm.analisis("termico")', "m.mallado(1)", "t = m.resolver_termico()",
+        'm.analisis("estructural")', "m.mallado(2)", "m.aplicar_temperatura(t, 30)", "r = m.resolver()",
+    ]  # fmt: skip
+    assert guion.temperatura_actual(codigo) == {"fuente": "t", "sin_esfuerzos": "30"}
+    assert guion.resultados_termicos(codigo) == [("t", False)]
+    assert "resolver()" not in guion.sin_estructural(codigo) and "resolver_termico" in guion.sin_estructural(codigo)

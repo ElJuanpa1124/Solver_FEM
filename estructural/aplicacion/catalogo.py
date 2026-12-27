@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..errores import ErrorModelo
-from .guion import cuantos
+from .guion import TERMICOS, cuantos
 
 
 @dataclass(frozen=True)
@@ -32,6 +32,21 @@ class Comando:
     nota: str = ""
     zonas: tuple = field(default=("caras",))
 
+    @property
+    def apartados(self):
+        """En qué pestañas de la ventana se ofrece."""
+        if self.metodo in TERMICOS:
+            return ("termico",)
+        return GRUPOS.get(self.grupo, ("estructural",))
+
+
+GRUPOS = {
+    "Crear": ("geometria",),
+    "Modificar": ("geometria",),
+    "Materiales": ("geometria", "termico", "estructural"),
+    "Malla": ("termico", "estructural"),
+    "Cargas térmicas": ("termico",),
+}
 
 C = Campo
 _eje = C("Eje", "opcion", '"z"', opciones=('"x"', '"y"', '"z"'))
@@ -142,27 +157,27 @@ SOLIDO = [
     Comando("Apoyos y cargas", "Momento", "momento", (C("Caras", "caras"), C("Momento", "vector", "0, 0, 100"))),
     Comando("Apoyos y cargas", "Gravedad", "gravedad", (C("Aceleración", "vector", "0, 0, -9.81"),),
             nota="Necesita la densidad de los materiales."),
-    Comando("Calor", "Temperatura fija", "temperatura", (C("Zona", "zona"), C("Temperatura", "expresion", "100")),
+    Comando("Cargas térmicas", "Temperatura fija", "temperatura", (C("Zona", "zona"), C("Temperatura", "expresion", "100")),
             nota=_tiempo),
     Comando(
-        "Calor", "Convección", "conveccion",
+        "Cargas térmicas", "Convección", "conveccion",
         (C("Caras", "caras"), C("Coeficiente h", "expresion", "10"), C("Temperatura del fluido", "expresion", "20"),
          C("h cambia con", "opcion", '"tiempo"', "segun", ('"tiempo"', '"superficie"', '"pelicula"', '"diferencia"'))),
         nota=_tiempo + ' Con "superficie", "pelicula" (media con el fluido) o "diferencia" (entre las dos), la tabla '
         "de h va por temperatura.",
     ),
-    Comando("Calor", "Flujo por área", "flujo_calor", (C("Caras", "caras"), C("Flujo", "expresion", "1000")),
+    Comando("Cargas térmicas", "Flujo por área", "flujo_calor", (C("Caras", "caras"), C("Flujo", "expresion", "1000")),
             nota="Positivo entra al sólido. " + _tiempo),
-    Comando("Calor", "Calor total", "calor", (C("Caras", "caras"), C("Calor", "expresion", "100")),
+    Comando("Cargas térmicas", "Calor total", "calor", (C("Caras", "caras"), C("Calor", "expresion", "100")),
             nota="Positivo entra al sólido. " + _tiempo),
-    Comando("Calor", "Calor generado", "generacion", (C("Cuerpo", "cuerpo"), C("Calor por volumen", "expresion", "1e5")),
+    Comando("Cargas térmicas", "Calor generado", "generacion", (C("Cuerpo", "cuerpo"), C("Calor por volumen", "expresion", "1e5")),
             nota=_tiempo),
     Comando(
-        "Calor", "Pasar temperaturas al análisis estructural", "aplicar_temperatura",
+        "Temperaturas", "Usar unas temperaturas", "aplicar_temperatura",
         (C("Resultado térmico o temperatura", "expresion", "termico"),
          C("Temperatura sin esfuerzos", defecto="20", clave="sin_esfuerzos"),
          C("Instante", clave="tiempo", opcional=True)),
-        lugar="acoplar", nota="Sin instante se usa el último de un transitorio.",
+        lugar="acoplar", nota="Las lleva a la malla estructural. Sin instante se usa el último de un transitorio.",
     ),
     Comando(
         "Resolver", "Análisis estructural", "resolver",

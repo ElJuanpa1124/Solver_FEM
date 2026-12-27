@@ -37,6 +37,7 @@ class Malla:
     caras: dict[int, list[tuple[str, np.ndarray]]] = field(default_factory=dict)
     aristas: dict[int, np.ndarray] = field(default_factory=dict)
     vertices: dict[int, int] = field(default_factory=dict)
+    calidad: dict = field(default_factory=dict)
 
     def __post_init__(self):
         self.nodos = np.asarray(self.nodos, float)

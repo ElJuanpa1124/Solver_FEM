@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import io
 import re
+import tokenize
 from dataclasses import dataclass
 
 from ..errores import ErrorModelo
@@ -97,7 +99,11 @@ def cuantos(texto):
 
 def nombre_libre(codigo, base):
     """`base`, o `base2`, `base3`... si ya se usa."""
-    usados = set(re.findall(r"\w+", codigo))
+    try:
+        # Lo que está en un texto o un comentario no cuenta: m.analisis("termico") no ocupa el nombre termico.
+        usados = {t.string for t in tokenize.generate_tokens(io.StringIO(codigo).readline) if t.type == tokenize.NAME}
+    except (tokenize.TokenError, SyntaxError):
+        usados = set(re.findall(r"\w+", codigo))
     n, nombre = 1, base
     while nombre in usados:
         n += 1
@@ -170,11 +176,150 @@ def _primera_linea(s):
     return min([s.lineno, *(d.lineno for d in getattr(s, "decorator_list", ()))])
 
 
-def insertar(codigo, orden, lugar="modelo", variable="m"):
+APARTADOS = {
+    "termico": "# ---- Análisis térmico: su malla, sus cargas y su cálculo ----",
+    "estructural": "# ---- Análisis estructural: su malla, sus apoyos, sus cargas y su cálculo ----",
+}
+
+
+def _marcas(bloque, desde, variable):
+    """[(posición, análisis)] de cada `m.analisis("...")` del bloque."""
+    r = []
+    for k, s in enumerate(bloque[desde:], desde):
+        c = s.value if isinstance(s, ast.Expr) else None
+        if (
+            isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "analisis"
+            and isinstance(c.func.value, ast.Name) and c.func.value.id == variable
+            and len(c.args) == 1 and isinstance(c.args[0], ast.Constant)
+        ):  # fmt: skip
+            r.append((k, c.args[0].value))
+    return r
+
+
+def _retroceder(lineas, en):
+    """Sube sobre los comentarios y renglones vacíos que hay antes de una línea."""
+    while en > 0 and (not lineas[en - 1].strip() or lineas[en - 1].lstrip().startswith("#")):
+        en -= 1
+    return en
+
+
+def _en_apartado(codigo, lineas, bloque, desde, orden, lugar, variable, apartado, es_principal):
+    """Dónde va la orden en un script con apartados, o que todavía se puede dividir en ellos.
+
+    Devuelve (posición, líneas nuevas), o None si el script calcula sin usar `analisis`.
+    """
+    marcas = _marcas(bloque, desde, variable)
+    if not marcas:
+        if apartado == "geometria" or not es_principal or any(_llama(s, CALCULO) for s in bloque[desde:]):
+            return None
+        funciones = [s for s in bloque if isinstance(s, ast.FunctionDef) and _llama_dentro(s)]
+        if any(_usa_funciones(s, {f.name for f in funciones}) for s in bloque[desde:]):
+            return None
+
+    def linea(k):
+        """Primera línea de la sentencia k; al final del bloque, la siguiente a la última."""
+        if k < len(bloque):
+            return _primera_linea(bloque[k]) - 1
+        return len(lineas) if es_principal else bloque[-1].end_lineno
+
+    if apartado == "geometria":
+        inicio, fin = desde, marcas[0][0]
+    else:
+        propias = [i for i, (_, a) in enumerate(marcas) if a == apartado]
+        if not propias:
+            nuevas = [APARTADOS[apartado], f'{variable}.analisis("{apartado}")', orden]
+            otra = next((k for k, a in marcas if a == "estructural"), None) if apartado == "termico" else None
+            if otra is None:
+                return linea(len(bloque)), ["", *nuevas]
+            return _retroceder(lineas, linea(otra)), ["", *nuevas]
+        i = propias[-1]
+        inicio, fin = marcas[i][0] + 1, marcas[i + 1][0] if i + 1 < len(marcas) else len(bloque)
+    if lugar != "final":
+        calculo = next((k for k in range(inicio, fin) if _llama(bloque[k], CALCULO)), None)
+        if calculo is not None:
+            en = linea(calculo)
+            while en > 0 and lineas[en - 1].lstrip().startswith("#"):
+                en -= 1
+            return en, [orden]
+    en = linea(fin)
+    return (_retroceder(lineas, en) if fin < len(bloque) else en), [orden]
+
+
+def _llama_dentro(f):
+    return any(isinstance(n, ast.Attribute) and n.attr in CALCULO for n in ast.walk(f))
+
+
+def sin_estructural(codigo, variable="m"):
+    """El script sin el apartado estructural: de qué dependen la malla y el resultado térmicos."""
+    arbol = _arbol(codigo)
+    if arbol is None:
+        return codigo
+    lineas = codigo.split("\n")
+    marcas = _marcas(arbol.body, 0, variable)
+    for i in reversed(range(len(marcas))):
+        k, a = marcas[i]
+        if a == "estructural":
+            fin = arbol.body[marcas[i + 1][0]].lineno - 1 if i + 1 < len(marcas) else len(lineas)
+            del lineas[arbol.body[k].lineno - 1 : fin]
+    return "\n".join(x.rstrip() for x in lineas if x.strip() and not x.lstrip().startswith("#"))
+
+
+def resultados_termicos(codigo):
+    """[(variable, si es transitorio)] de los cálculos térmicos del script."""
+    r = {}
+    for s in _sentencias(getattr(_arbol(codigo), "body", ())):
+        if isinstance(s, ast.Assign) and isinstance(s.targets[0], ast.Name):
+            f = getattr(s.value, "func", None)
+            if isinstance(f, ast.Attribute) and f.attr in TERMICOS:
+                r[s.targets[0].id] = f.attr == "resolver_transitorio"
+    return list(r.items())
+
+
+def temperatura_actual(codigo, variable="m"):
+    """Los textos de los argumentos del paso de temperaturas que ya tiene el script."""
+    s = _paso_de_temperaturas(_arbol(codigo), variable)
+    if s is None:
+        return {}
+    c = s.value
+    r = dict(zip(("fuente", "sin_esfuerzos", "tiempo"), c.args)) | {k.arg: k.value for k in c.keywords if k.arg}
+    return {k: ast.get_source_segment(codigo, v) for k, v in r.items()}
+
+
+def _paso_de_temperaturas(arbol, variable):
+    """La sentencia `m.aplicar_temperatura(...)` del último apartado estructural, o None."""
+    encontrado = _bloque_de(arbol.body, variable) if arbol else None
+    bloque, desde = encontrado or ([], 0)
+    marcas = _marcas(bloque, desde, variable)
+    # Solo el del último apartado estructural, si hay apartados.
+    inicio = max([k for k, a in marcas if a == "estructural"], default=len(bloque) if marcas else desde)
+    for s in bloque[inicio:]:
+        c = s.value if isinstance(s, ast.Expr) else None
+        if (
+            isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "aplicar_temperatura"
+            and isinstance(c.func.value, ast.Name) and c.func.value.id == variable
+        ):  # fmt: skip
+            return s
+    return None
+
+
+def poner_temperatura(codigo, orden, variable="m"):
+    """Escribe el paso de temperaturas al análisis estructural; reemplaza el que ya hubiera."""
+    s, lineas = _paso_de_temperaturas(_arbol(codigo), variable), codigo.split("\n")
+    if s is not None:
+        primera, ultima = lineas[s.lineno - 1], lineas[s.end_lineno - 1]
+        resto = ultima.encode()[s.end_col_offset :].decode()
+        lineas[s.lineno - 1 : s.end_lineno] = [primera[: _columna(primera, s.col_offset)] + orden + resto]
+        return "\n".join(lineas), s.lineno
+    return insertar(codigo, orden, "acoplar", variable, "estructural")
+
+
+def insertar(codigo, orden, lugar="modelo", variable="m", apartado=""):
     """Agrega una línea al script. Devuelve (código, número de la línea nueva).
 
     lugar: "modelo" la pone después de crear el modelo y antes de su primer cálculo, para
     que cuente en él; "acoplar", después del último cálculo térmico; "final", al final.
+    apartado: "geometria", "termico" o "estructural". Si el script usa `analisis`, la orden va
+    en ese apartado; si todavía no calcula nada, el apartado se crea.
     """
     lineas = codigo.rstrip().split("\n") if codigo.strip() else []
     arbol = _arbol(codigo)
@@ -189,6 +334,16 @@ def insertar(codigo, orden, lugar="modelo", variable="m"):
         if isinstance(s, ast.FunctionDef) and any(isinstance(n, ast.Attribute) and n.attr in CALCULO for n in ast.walk(s))
     }  # fmt: skip
     resto = bloque[desde:]
+    if apartado:
+        principal = bloque is arbol.body
+        lugar_nuevo = _en_apartado(codigo, lineas, bloque, desde, orden, lugar, variable, apartado, principal)
+        if lugar_nuevo:
+            en, nuevas = lugar_nuevo
+            sangria = "" if principal else lineas[bloque[0].lineno - 1][: bloque[0].col_offset]
+            lineas[en:en] = [sangria + x if x else x for x in nuevas]
+            return "\n".join(lineas) + "\n", en + len(nuevas)
+        if apartado == "estructural" and lugar == "modelo":
+            lugar = "acoplar"  # después del cálculo térmico, para no cambiarlo
 
     def linea_de(sentencias, nombres, con_funciones=False):
         return next(

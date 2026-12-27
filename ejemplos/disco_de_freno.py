@@ -16,8 +16,10 @@ m.material(
     calor_especifico=[(20, 450), (400, 580), (600, 700)],
     dilatacion=[(20, 10.5e-6), (600, 13.5e-6)],
 )
-m.mallado(0.008)
 
+# ---- Análisis térmico: su malla, sus cargas y su cálculo ----
+m.analisis("termico")
+m.mallado(0.008)
 # Las pastillas frotan las dos caras: el calor baja mientras el disco frena.
 planas = m.caras(normal="z")
 m.flujo_calor(planas, [(0, 1.5e6), (10, 0)])
@@ -25,9 +27,12 @@ m.conveccion(m.caras(radio=R) + m.caras(radio=r), 60.0, 20.0)
 termico = m.resolver_transitorio(duracion=10, pasos=40, inicial=20.0)
 print(termico.resumen())
 
-# La malla estructural es más fina; las temperaturas se interpolan.
+# ---- Análisis estructural: su malla, sus apoyos, sus cargas y su cálculo ----
+# La malla es más fina; las temperaturas se interpolan.
+m.analisis("estructural")
 m.mallado(0.006)
 m.apoyo(m.caras(normal="x") + m.caras(normal="y"), "normal")
 m.apoyo(m.puntos(x="max", y="min", z="min"), "uz")
 m.aplicar_temperatura(termico, sin_esfuerzos=20.0, tiempo=5.0)
-print(m.resolver().resumen())
+resultado = m.resolver()
+print(resultado.resumen())

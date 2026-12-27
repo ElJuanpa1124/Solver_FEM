@@ -12,6 +12,7 @@ from scipy.sparse.linalg import splu
 
 from . import elementos as el
 from .errores import ErrorModelo, ErrorPrecision, Mecanismo
+from .informe import informar
 
 GDL = ("ux", "uy", "uz", "rx", "ry", "rz")
 FUERZAS = ("fx", "fy", "fz", "mx", "my", "mz")
@@ -381,6 +382,7 @@ class Modelo:
         for nombre in TIPOS[self.tipo]:
             fijo[GDL.index(nombre) :: 6] = True
         a = np.flatnonzero(~fijo)
+        informar(f"Rigidez: {len(self.elementos)} elementos, {len(self.nodos)} nodos, {a.size} incógnitas libres")
         if a.size:
             Kg = self._giros_sin_rigidez(Kn, fn, fijo)
 
@@ -398,6 +400,7 @@ class Modelo:
                 u[a] += du
                 if np.abs(du).max() <= 1e-10 * np.abs(u).max():
                     break
+            informar(f"Solución directa (LU): última corrección {np.abs(du).max() / max(np.abs(u).max(), 1e-300):.1e}")
             if not np.abs(du).max() <= 1e-6 * np.abs(u).max():
                 raise ErrorPrecision(
                     "la solución no converge. Suele pasar al unir elementos con rigideces muy distintas"

@@ -16,52 +16,29 @@ import numpy as np
 
 from ..errores import ErrorModelo
 from ..modelo import Modelo
-
-MODOS = ("geometria", "malla", "resolver")
-
-
-class _Alto(BaseException):
-    """Detiene el script al llegar a la malla o al cálculo."""
+from .vigia import Alto, HaceFalta, Vigia
 
 
-def ejecutar(archivo, salida, modo="resolver", original=None):
+def ejecutar(archivo, salida, modo="resolver", original=None, apartado="", guardados=None):
     """Ejecuta `archivo` y guarda la escena en `salida`. Devuelve True si no hubo errores.
 
-    `original` es la ruta del script del usuario cuando `archivo` es una copia sin guardar.
+    modo: "geometria", "malla", "temperaturas" (llevarlas a la malla estructural) o "resolver".
+    original: ruta del script del usuario cuando `archivo` es una copia sin guardar.
+    apartado: "termico" o "estructural" para calcular solo eso; vacío, todo el script.
+    guardados: carpeta donde quedan las temperaturas, para no repetir un cálculo que no cambió.
     """
-    codigo = Path(archivo).read_text(encoding="utf-8-sig")
+    codigo = Path(archivo).read_text(encoding="utf-8-sig").replace("\r\n", "\n")
     archivo = Path(original or archivo).resolve()
-    espacio = {"__name__": "__main__", "__file__": str(archivo)}
-    resultados, error, modelos = [], None, []
-    sys.path.insert(0, str(archivo.parent))
-    restaurar = _vigilar(modo, resultados, modelos)
-    try:
-        exec(compile(codigo, str(archivo), "exec"), espacio)
-    except _Alto:
-        pass
-    except SystemExit as e:
-        if e.code not in (None, 0):
-            error = {"texto": f"el script terminó con sys.exit({e.code!r})", "linea": None}
-            print(error["texto"], file=sys.stderr)
-    except BaseException as e:
-        error = _describir(e, str(archivo))
-        print(error["texto"], file=sys.stderr)
-    finally:
-        restaurar()
-        if str(archivo.parent) in sys.path:
-            sys.path.remove(str(archivo.parent))
-    if modo == "malla" and error is None:
-        # Un script a medias todavía no tiene un cálculo que genere la malla.
-        try:
-            for m in modelos:
-                if not isinstance(m, Modelo) and m._malla is None and any(c.ids for c in m.cuerpos):
-                    m.mallar()
-        except ErrorModelo as e:
-            error = {"texto": str(e), "linea": None}
-            print(error["texto"], file=sys.stderr)
-    escena = {"modo": modo, "error": error, "modelos": [], "resultados": []}
+    guardados = Path(guardados) if guardados else None
+    if guardados:
+        guardados.mkdir(parents=True, exist_ok=True)
+    vigia, espacio, error, falta = _correr(codigo, archivo, modo, apartado, guardados, False)
+    if falta:
+        print("El script usa los números del cálculo térmico: hacen falta para seguir", flush=True)
+        vigia, espacio, error, _ = _correr(codigo, archivo, modo, apartado, guardados, True)
+    escena = {"modo": modo, "apartado": apartado, "error": error, "modelos": [], "resultados": []}
     nombres = _nombres(espacio)
-    for m in modelos:
+    for m in vigia.modelos:
         try:
             nombre = nombres.get(id(m), "")
             escena["modelos"].append(_barras(m, nombre) if isinstance(m, Modelo) else _solido(m, nombre, nombres))
@@ -69,11 +46,46 @@ def ejecutar(archivo, salida, modo="resolver", original=None):
             # Por ejemplo, un modelo que el script ya cerró.
             if error is None and not isinstance(e, ErrorModelo):
                 raise
-    for i, r in enumerate(resultados):
+    for i, r in enumerate(vigia.resultados):
         escena["resultados"].append(_resultado(r, nombres.get(id(r), f"resultado {i + 1}")))
+    for m, T in vigia.interpoladas:
+        escena["resultados"].append({
+            "clase": "termico", "titulo": "Temperatura interpolada", "malla": _malla(m.malla), "campos": {"T": T},
+            "tiempos": None, "interpolada": True,
+            "resumen": f"Temperatura en la malla estructural: de {T.min():.5g} a {T.max():.5g} en {len(T)} nodos",
+        })  # fmt: skip
     with open(salida, "wb") as f:
         pickle.dump(escena, f, protocol=pickle.HIGHEST_PROTOCOL)
     return error is None
+
+
+def _correr(codigo, archivo, modo, apartado, guardados, de_verdad):
+    """Ejecuta el script. Devuelve (vigía, variables, error, si faltó un resultado que se saltó)."""
+    espacio = {"__name__": "__main__", "__file__": str(archivo)}
+    error, falta = None, False
+    sys.path.insert(0, str(archivo.parent))
+    vigia = Vigia(codigo, str(archivo), modo, apartado, guardados, de_verdad)
+    try:
+        with vigia:
+            try:
+                exec(compile(codigo, str(archivo), "exec"), espacio)
+            except Alto:
+                pass
+            except HaceFalta:
+                falta = True
+            if not falta:
+                vigia.terminar()
+    except SystemExit as e:
+        if e.code not in (None, 0):
+            error = {"texto": f"el script terminó con sys.exit({e.code!r})", "linea": None}
+    except BaseException as e:
+        error = _describir(e, str(archivo))
+    finally:
+        if str(archivo.parent) in sys.path:
+            sys.path.remove(str(archivo.parent))
+    if error:
+        print(f"✗ {error['texto']}", file=sys.stderr, flush=True)
+    return vigia, espacio, error, falta
 
 
 def _nombres(espacio):
@@ -105,79 +117,40 @@ def _describir(e, archivo):
     return {"texto": f"Línea {linea}: {texto}" if linea else texto, "linea": linea}
 
 
-def _vigilar(modo, resultados, modelos):
-    """Anota los modelos y resultados que crea el script, y lo detiene donde pide el modo."""
-    from ..geometria import ModeloSolido
-
-    originales = []
-
-    def cambiar(clase, nombre, nueva):
-        original = getattr(clase, nombre)
-        originales.append((clase, nombre, original))
-        setattr(clase, nombre, nueva(original))
-
-    def al_crear(original):
-        def crear(self, *a, **k):
-            original(self, *a, **k)
-            modelos.append(self)
-
-        return crear
-
-    def al_mallar(original):
-        def mallar(self):
-            if modo == "geometria":
-                raise _Alto
-            original(self)
-            if modo == "malla":
-                raise _Alto
-            return self._malla
-
-        return mallar
-
-    def al_resolver(original):
-        def resolver(self, *a, **k):
-            if modo != "resolver":
-                if modo == "malla" and isinstance(self, ModeloSolido):
-                    self.malla
-                raise _Alto
-            r = original(self, *a, **k)
-            resultados.append(r)
-            return r
-
-        return resolver
-
-    for clase in (Modelo, ModeloSolido):
-        cambiar(clase, "__init__", al_crear)
-        cambiar(clase, "resolver", al_resolver)
-    cambiar(ModeloSolido, "mallar", al_mallar)
-    for nombre in ("resolver_termico", "resolver_transitorio"):
-        cambiar(ModeloSolido, nombre, al_resolver)
-
-    def restaurar():
-        for clase, nombre, original in originales:
-            setattr(clase, nombre, original)
-
-    return restaurar
-
-
 # ---- sólidos -------------------------------------------------------------------
 def _solido(m, variable, nombres):
     escena = {
         "tipo": "solido",
         "variable": variable,
         "cuerpos": [
-            {"variable": nombres.get(id(c), ""), "nombre": c.nombre, "ids": sorted(c.ids), "volumen": c.volumen}
+            {
+                "variable": nombres.get(id(c), ""), "nombre": c.nombre, "ids": sorted(c.ids), "volumen": c.volumen,
+                "caras": _caras_de(m, c), "material": _material_de(m, c),
+            }  # fmt: skip
             for c in m.cuerpos
             if c.ids
         ],
         "materiales": list(m.materiales),
         "marcas": _marcas(m),
-        "malla": _malla(m._malla) if m._malla is not None else None,
+        # Por análisis; la de un script que no los separa va con la clave vacía.
+        "mallas": {a or "": {**_malla(x), "calidad": x.calidad} for a, x in m._mallas().items()},
     }
-    if m._malla is not None:
-        escena["calidad"] = m.calidad()
     escena.update(_geometria(m, escena["cuerpos"], variable))
     return escena
+
+
+def _caras_de(m, cuerpo):
+    import gmsh
+
+    m._activar()
+    return sorted({t for _, t in gmsh.model.getBoundary([(3, i) for i in cuerpo.ids], False, False)})
+
+
+def _material_de(m, cuerpo):
+    nombres = {m._material_de[i] for i in cuerpo.ids if i in m._material_de}
+    if not nombres and len(m.materiales) == 1:
+        nombres = set(m.materiales)
+    return ", ".join(sorted(nombres))
 
 
 def _marcas(m):
@@ -429,8 +402,9 @@ def _resultado(r, titulo):
 
 
 def main(argv):
-    modo, archivo, salida, *original = argv
+    modo, archivo, salida, original, apartado, guardados = (*argv, *[""] * 6)[:6]
+    sys.dont_write_bytecode = True  # el script no debe dejar archivos junto al modelo
     for s in (sys.stdout, sys.stderr):
         if hasattr(s, "reconfigure"):
             s.reconfigure(encoding="utf-8", line_buffering=True)
-    return 0 if ejecutar(archivo, salida, modo, *original) else 1
+    return 0 if ejecutar(archivo, salida, modo, original or None, apartado, guardados or None) else 1

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import itertools
 import math
+import time
 from pathlib import Path
 
 import gmsh
@@ -12,11 +14,13 @@ import numpy as np
 from . import solidos, termico
 from .errores import ErrorModelo
 from .formas import FORMAS
+from .informe import informar
 from .malla import Bloque, Malla
 from .propiedades import MaterialSolido, Pelicula, Serie
 
 EJES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
 GDL = ("ux", "uy", "uz")
+ANALISIS = ("termico", "estructural")
 # Número de tipo de Gmsh -> elemento propio
 TIPOS = {2: "tri3", 9: "tri6", 3: "cua4", 16: "cua8", 4: "tet4", 11: "tet10", 5: "hex8", 17: "hex20", 6: "pri6", 18: "pri15"}
 _contador = itertools.count(1)
@@ -147,6 +151,8 @@ class ModeloSolido:
         self._gravedad = np.zeros(3)
         self._limpiar_malla_opciones()
         self._malla = None
+        self._analisis = None  # análisis en curso; None antes de llamar a `analisis`
+        self._otros = {}  # {análisis: (ajustes de malla, malla)} de los que no están en curso
 
     def cerrar(self):
         """Libera la memoria de Gmsh. Los resultados ya calculados siguen siendo válidos."""
@@ -169,7 +175,7 @@ class ModeloSolido:
         return self._registrar([ids] if isinstance(ids, int) else ids, nombre)
 
     def _registrar(self, ids, nombre):
-        self._malla = None
+        self._olvidar_mallas()
         gmsh.model.occ.synchronize()
         c = Cuerpo(self, ids, f"{nombre} {len(self.cuerpos) + 1}")
         self.cuerpos.append(c)
@@ -321,7 +327,7 @@ class ModeloSolido:
     def _reemplazar(self, nuevos):
         """Cambia volúmenes por los que resultaron de ellos, en cuerpos y materiales."""
         gmsh.model.occ.synchronize()
-        self._malla = None
+        self._olvidar_mallas()
         for c in self.cuerpos:
             c.ids = set().union(*(nuevos.get(i, [i]) for i in c.ids), set())
         self._material_de = {i: m for v, m in self._material_de.items() for i in nuevos.get(v, [v])}
@@ -545,7 +551,7 @@ class ModeloSolido:
             raise ErrorModelo("el cuerpo está pegado a otro; muévelos juntos")
         op(self._dt(cs))
         gmsh.model.occ.synchronize()
-        self._malla = None
+        self._olvidar_mallas()
         return cs[0] if len(cs) == 1 else cs
 
     def mover(self, *cuerpos, vector):
@@ -724,6 +730,41 @@ class ModeloSolido:
     def _limpiar_malla_opciones(self):
         self._general = {"tamano": None, "orden": 2, "curvatura": 12, "minimo": None}
         self._locales, self._divisiones, self._estructurados = [], [], []
+
+    def analisis(self, nombre):
+        """Pasa al análisis "termico" o "estructural". Cada uno tiene su propia malla.
+
+        Los ajustes de malla que siguen valen solo para ese análisis. Los que se dieron
+        antes de la primera llamada son comunes a los dos. Se puede volver a uno anterior:
+        conserva sus ajustes y su malla.
+        """
+        if nombre not in ANALISIS:
+            raise ErrorModelo(f"analisis debe ser {' o '.join(repr(a) for a in ANALISIS)}")
+        if nombre == self._analisis:
+            return
+        actual = self._ajustes_malla(), self._malla
+        if self._analisis is None:
+            # Los dos parten de los ajustes comunes, y de la malla si ya estaba hecha.
+            self._otros = {a: actual for a in ANALISIS}
+        else:
+            self._otros[self._analisis] = actual
+        self._analisis = nombre
+        ajustes, self._malla = self._otros.pop(nombre)
+        self._general, self._locales, self._divisiones, self._estructurados = (copy.copy(x) for x in ajustes)
+
+    def _ajustes_malla(self):
+        return self._general, self._locales, self._divisiones, self._estructurados
+
+    def _mallas(self):
+        """{análisis: malla} de las que están hechas."""
+        r = {a: m for a, (_, m) in self._otros.items()}
+        r[self._analisis] = self._malla
+        return {a: m for a, m in r.items() if m is not None}
+
+    def _olvidar_mallas(self):
+        """La geometría cambió: ninguna malla sirve."""
+        self._malla = None
+        self._otros = {a: (ajustes, None) for a, (ajustes, _) in self._otros.items()}
 
     def mallado(self, tamano=None, orden=None, curvatura=None, minimo=None):
         """Ajustes generales de la malla.
@@ -912,6 +953,7 @@ class ModeloSolido:
     def mallar(self):
         """Genera la malla con los ajustes actuales y la devuelve."""
         self._activar()
+        inicio = time.perf_counter()
         vivos = set().union(*(c.ids for c in self.cuerpos), set())
         if not vivos:
             raise ErrorModelo("el modelo no tiene cuerpos")
@@ -943,6 +985,13 @@ class ModeloSolido:
                     raise ErrorModelo("dividir_aristas contradice a estructurar en una arista")
                 if i not in hechas:
                     gmsh.model.mesh.setTransfiniteCurve(i, n + 1)
+        de = {"termico": " térmica", "estructural": " estructural"}.get(self._analisis, "")
+        ajustes = [(len(self._locales), "zonas refinadas"), (len(self._divisiones), "divisiones de aristas"),
+                   (len(self._estructurados), "cuerpos con malla ordenada")]  # fmt: skip
+        informar(
+            f"Malla{de}: elementos de hasta {general:.4g}, orden {g['orden']}"
+            + "".join(f", {n} {nombre}" for n, nombre in ajustes if n)
+        )
         gmsh.logger.start()
         try:
             gmsh.model.mesh.generate(3)
@@ -957,6 +1006,11 @@ class ModeloSolido:
             raise ErrorModelo(f"no se pudo mallar ({errores[0]}). Prueba con otro tamaño de elemento")
         self._malla = self._leer_malla(vivos)
         self._malla.enderezar()
+        q = self._malla.calidad = self._medir_calidad()
+        informar(
+            f"Malla{de} lista: {q['elementos']} elementos, {len(self._malla.nodos)} nodos, calidad mínima "
+            f"{q['minima']:.2f} y media {q['media']:.2f} ({time.perf_counter() - inicio:.1f} s)"
+        )
         return self._malla
 
     @staticmethod
@@ -1013,8 +1067,10 @@ class ModeloSolido:
 
     def calidad(self):
         """Calidad de los elementos: 1 es la forma ideal y 0 o menos es un elemento inválido."""
-        self.malla
-        self._activar()
+        return dict(self.malla.calidad)
+
+    @staticmethod
+    def _medir_calidad():
         etiquetas = np.concatenate([np.concatenate(gmsh.model.mesh.getElements(3)[1])])
         q = np.array(gmsh.model.mesh.getElementQualities(etiquetas, "minSICN"))
         return {"minima": float(q.min()), "media": float(q.mean()), "malos": int((q < 0.1).sum()), "elementos": len(q)}
@@ -1240,7 +1296,14 @@ class ModeloSolido:
         fuente, T0 = self._temperatura
         x = self._malla.nodos
         if isinstance(fuente, tuple):
-            return self._llevar(*fuente), T0
+            r, origen = fuente
+            T = self._llevar(r, origen)
+            T[np.abs(T) < 1e-12 * np.abs(origen).max()] = 0.0  # redondeo de la interpolación
+            informar(
+                f"Temperaturas llevadas de la malla térmica ({len(origen)} nodos, de {origen.min():.5g} a "
+                f"{origen.max():.5g}) a la estructural ({len(T)} nodos, de {T.min():.5g} a {T.max():.5g})"
+            )
+            return T, T0
         if callable(fuente):
             return np.broadcast_to(self._evaluar(fuente, x), len(x)).copy(), T0
         return np.full(len(x), float(fuente)), T0

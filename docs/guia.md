@@ -2,26 +2,35 @@
 
 ## Instalar
 
-1. Ejecuta `instalar-analisis-estructural.exe`. Se instala para tu usuario y no pide permisos de administrador.
+1. Ejecuta `instalar-myon-x.exe`. Reemplaza a la versión anterior, que se llamaba Análisis estructural. Se instala para tu usuario y no pide permisos de administrador.
 2. Windows puede avisar que no reconoce el programa, porque no está firmado. Elige **Más información** y luego **Ejecutar de todas formas**.
-3. Abre **Análisis estructural** desde el menú de inicio.
+3. Abre **Myon-X** desde el menú de inicio.
 
 ## Cómo está organizada la ventana
 
 ![Ventana principal](ventana.png)
 
-- **Comandos** (izquierda): formularios para crear, modificar, mallar, cargar y resolver.
-- **Modelo**: cuerpos, materiales y cargas. Haz clic en una carga para ver dónde está.
+Arriba hay tres pestañas. Cada una muestra solo sus comandos, su malla, sus cargas y sus resultados:
+
+- **Geometría**: crear y modificar los cuerpos, y definir materiales. Los dos análisis usan la misma geometría.
+- **Térmico**: malla térmica, cargas térmicas y cálculo de temperaturas.
+- **Estructural**: malla estructural, apoyos, cargas y cálculo de esfuerzos.
+
+El resto de la ventana:
+
+- **Comandos** (izquierda): los formularios de la pestaña.
+- **Modelo**: cuerpos, materiales y cargas. Haz clic en un cuerpo, un material o una carga para verlo resaltado.
 - **Parámetros**: los números con nombre del script. Cambia uno y el modelo se rehace.
 - **Vista 3D** (centro): arrastra para girar, usa la rueda para acercar y Mayús + arrastrar para mover.
 - **Script** (derecha): el modelo completo. Cada comando agrega una línea, y también puedes escribir aquí.
-- **Mensajes** (abajo): lo que imprime el script y los errores. La línea con error se marca en rojo.
+- **Mensajes** (abajo): la consola, en tiempo real. Muestra cada comando del script con ✓ y su tiempo, o con ✗ si falló, lo que hace Gmsh para mallar, el avance de los cálculos y lo que vas seleccionando. **Limpiar** borra lo anterior. La línea con error se marca en rojo en el script.
 
 | Tecla | Acción |
 |---|---|
 | F5 | Dibujar la geometría |
-| F6 | Generar la malla |
-| F7 | Resolver |
+| F6 | Generar la malla del análisis de la pestaña |
+| F7 | Resolver el análisis de la pestaña; en Geometría, todo el script |
+| F8 | Pasar las temperaturas a la malla estructural |
 | Esc | Detener el cálculo |
 
 ## Primer modelo: una viga empotrada
@@ -30,14 +39,18 @@ El programa no tiene unidades propias: usa siempre un conjunto coherente. Por ej
 
 1. **Crear > Caja**. Medidas `1000, 50, 100`.
 2. **Materiales > Definir un material**. E `200e3`, nu `0.3`.
-3. **Apoyos y cargas > Apoyo**. Haz clic en la cara de un extremo y elige `"fijo"`.
+3. Cambia a la pestaña **Estructural**. **Apoyos y cargas > Apoyo**. Haz clic en la cara de un extremo y elige `"fijo"`.
 4. **Apoyos y cargas > Fuerza total**. Haz clic en la cara del otro extremo y escribe `0, 0, -1000`.
 5. **Malla > Hexaedros ordenados**. Divisiones `40`, `2` y `4`.
 6. **Resolver > Análisis estructural**.
 
 El desplazamiento vertical debe quedar cerca de 0.4 mm, el valor de la teoría de vigas: F L³ / (3 E I).
 
-## Elegir caras, aristas y puntos
+## Elegir cuerpos, caras, aristas y puntos
+
+La lista **Elegir**, sobre la vista, decide qué toma un clic: cuerpos, caras, aristas o puntos. También puedes elegir un cuerpo por su nombre en el panel **Modelo**: se resalta en naranja y los demás se vuelven transparentes. Con Ctrl eliges varios.
+
+Para encontrar cuerpos, escribe parte del nombre o del material en el filtro del panel **Modelo**. **Elegir todos** selecciona los que quedan en la lista. Los cuerpos elegidos se escriben en el comando abierto, y Mensajes dice qué entra y qué sale de la selección.
 
 Haz clic en la vista y la selección aparece en el comando. Otro clic en lo mismo la quita. El programa prefiere filtros que siguen valiendo si cambias las medidas:
 
@@ -75,11 +88,26 @@ Para saber si la malla es suficiente, redúcela a la mitad y resuelve otra vez. 
 
 ## Análisis térmico y su efecto en la estructura
 
-1. Define el material con todo lo que vas a usar: `conductividad`, `E`, `nu` y `dilatacion`. Para un transitorio agrega `densidad` y `calor_especifico`. Si defines otra vez un material con el mismo nombre, reemplaza al anterior completo.
-2. Agrega temperaturas, convección, flujo o calor generado. Una cara sin nada está aislada.
+1. En **Geometría**, define el material con todo lo que vas a usar: `conductividad`, `E`, `nu` y `dilatacion`. Para un transitorio agrega `densidad` y `calor_especifico`. Si defines otra vez un material con el mismo nombre, reemplaza al anterior completo.
+2. En **Térmico**, ajusta su malla y agrega temperaturas, convección, flujo o calor generado. Una cara sin nada está aislada.
 3. Usa **Resolver > Temperatura permanente** o **Temperatura transitoria**.
-4. Define los apoyos.
-5. Usa **Calor > Pasar temperaturas al análisis estructural** y después **Resolver > Análisis estructural**.
+4. En **Estructural**, ajusta su malla y define los apoyos.
+5. Presiona **Pasar temperaturas a la malla estructural**. Elige el instante, si es un transitorio, y la temperatura sin esfuerzos. La vista muestra las temperaturas ya interpoladas en la malla estructural.
+6. Usa **Resolver > Análisis estructural**.
+
+Las temperaturas calculadas se guardan mientras el programa está abierto. Si solo cambias la parte estructural, no se calculan otra vez.
+
+En el script, cada parte empieza con `m.analisis("termico")` o `m.analisis("estructural")`. Lo que ajustes de la malla después de esa línea vale solo para ese análisis:
+
+```python
+m.analisis("termico")
+m.mallado(8)
+termico = m.resolver_termico()
+m.analisis("estructural")
+m.mallado(5)
+m.aplicar_temperatura(termico, sin_esfuerzos=20)
+r = m.resolver()
+```
 
 Las propiedades pueden depender de la temperatura. Entre puntos se interpola:
 
@@ -93,7 +121,7 @@ El coeficiente de convección puede cambiar con el tiempo o con la temperatura. 
 m.conveccion(m.caras(z="max"), [(0, 0), (20, 6), (100, 9)], 20, segun="diferencia")
 ```
 
-La malla térmica y la estructural pueden ser distintas. Mira `disco de freno` en **Archivo > Ejemplos**.
+Hay un ejemplo completo: `disco de freno`, en **Archivo > Ejemplos**.
 
 ## Barras y vigas
 
@@ -116,8 +144,10 @@ Si el modelo no se ha guardado, los archivos que cree el script quedan en la úl
 `estructural.exe` ejecuta un modelo en una consola. Está en la carpeta de instalación:
 
 ```
-"%LOCALAPPDATA%\Programs\Analisis estructural\estructural.exe" modelo.py
+"%LOCALAPPDATA%\Programs\Myon-X\estructural.exe" modelo.py
 ```
+
+Si actualizaste desde una versión anterior, la carpeta sigue llamándose `Analisis estructural`.
 
 Con `--validar --detalle` en lugar del modelo, repite la comparación con soluciones conocidas.
 

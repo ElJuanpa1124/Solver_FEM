@@ -47,11 +47,11 @@ class Comandos(QWidget):
     """Lista de comandos y formulario del comando elegido."""
 
     agregar = Signal(str, str)  # línea del script y lugar
-    pide_seleccion = Signal(str)  # caras, aristas, puntos o zona; vacío si no hace falta
+    pide_seleccion = Signal(str)  # cuerpos, caras, aristas, puntos o zona; vacío si no hace falta
 
     def __init__(self):
         super().__init__()
-        self.escena, self.codigo, self.modelo, self.tipo = {}, "", "m", None
+        self.escena, self.codigo, self.modelo, self.tipo, self.apartado = {}, "", "m", None, "geometria"
         self.comando, self.entradas = None, []
         self._de_la_vista = ""
         self.arbol = QTreeWidget()
@@ -76,16 +76,19 @@ class Comandos(QWidget):
         for w in (self.titulo, self.campos, self.nota, self.error, self.boton):
             c.addWidget(w)
         self.caja = c
-        self.poner_tipo("solido")
+        self.poner_tipo("solido", "geometria")
         self.elegir(None)
 
-    def poner_tipo(self, tipo):
-        if tipo == self.tipo:
+    def poner_tipo(self, tipo, apartado="geometria"):
+        """Lista los comandos de un tipo de modelo; los de sólidos dependen de la pestaña."""
+        if (tipo, apartado) == (self.tipo, self.apartado):
             return
-        self.tipo = tipo
+        self.tipo, self.apartado = tipo, apartado
         self.arbol.clear()
         grupos = {}
         for k in catalogo.SOLIDO if tipo == "solido" else catalogo.BARRAS:
+            if tipo == "solido" and apartado not in k.apartados:
+                continue
             if k.grupo not in grupos:
                 g = QTreeWidgetItem([k.grupo])
                 g.setFlags(Qt.ItemIsEnabled)
@@ -107,7 +110,7 @@ class Comandos(QWidget):
     def actualizar(self, escena, codigo, modelo, tipo):
         """Pone al día los cuerpos y materiales, sin perder lo ya escrito."""
         self.codigo, self.modelo = codigo, modelo
-        self.poner_tipo(tipo)
+        self.poner_tipo(tipo, self.apartado)
         cambia = [self._opciones(escena, t) != self._opciones(self.escena, t) for t in ("cuerpo", "material", "seccion")]
         self.escena = escena
         if self.comando and any(cambia):
@@ -176,6 +179,8 @@ class Comandos(QWidget):
         self.error.hide()
         self.boton.setVisible(bool(comando))
         self.boton.setText("Agregar y calcular" if comando and comando.grupo == "Resolver" else "Agregar al modelo")
+        if not pide and any(c.tipo in ("cuerpo", "cuerpos") for c in (comando.campos if comando else ())):
+            pide = "cuerpos"
         self.pide_seleccion.emit(pide)
 
     def _buscar(self, entrada):
@@ -189,6 +194,22 @@ class Comandos(QWidget):
             if c.tipo in SELECCION:
                 e.setText(texto)
                 self._de_la_vista = texto
+
+    def poner_cuerpos(self, variables):
+        """Escribe los cuerpos elegidos: el primero en el campo de un solo cuerpo, los demás en la lista."""
+        campos = self.comando.campos if self.comando else ()
+        if not any(c.tipo in ("cuerpo", "cuerpos") for c in campos):
+            tipo = next((c.tipo for c in campos if c.tipo in SELECCION), "")
+            metodo = "caras" if tipo == "zona" else tipo
+            self.poner_seleccion(" + ".join(f"{self.modelo}.{metodo}({v})" for v in variables))
+            return
+        for c, e in zip(campos, self.entradas):
+            if c.tipo == "cuerpo" and variables:
+                e.setCurrentText(variables[0])
+                variables = variables[1:]
+            elif c.tipo == "cuerpos":
+                for x in e.casillas:
+                    x.setChecked(x.text() in variables)
 
     def olvidar_seleccion(self):
         """Quita una selección hecha en una vista anterior, donde podía ser otra cara."""

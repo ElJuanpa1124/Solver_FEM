@@ -14,7 +14,7 @@ ELEGIDO = "#f5a623"
 BORDE = "#38424e"
 MARCAS = {"apoyo": "#2e7dd1", "carga": "#d64545", "termica": "#e07b1f"}
 MAPA = "turbo"
-DIMENSION = {"caras": 2, "aristas": 1, "puntos": 0}
+DIMENSION = {"cuerpos": 3, "caras": 2, "aristas": 1, "puntos": 0}
 NOMBRES = {
     "vm": "Von Mises", "u": "Desplazamiento total", "ux": "Desplazamiento x", "uy": "Desplazamiento y",
     "uz": "Desplazamiento z", "sx": "Esfuerzo x", "sy": "Esfuerzo y", "sz": "Esfuerzo z", "sxy": "Cortante xy",
@@ -60,7 +60,7 @@ class Vista(QtInteractor):
         self.enable_parallel_projection()
         self.add_axes(line_width=3)
         self.modo_seleccion = "caras"
-        self.seleccion = []  # [(dim, id)]
+        self.seleccion = []  # [(dim, id)]; un cuerpo es (3, su posición en la lista)
         self._dibujo = None  # geometría que se puede elegir
         self._resultado = None
         self._presion = None
@@ -114,9 +114,12 @@ class Vista(QtInteractor):
 
     def _que_hay(self, x, y):
         g, dim = self._dibujo, DIMENSION[self.modo_seleccion]
-        if dim == 2:
+        if dim >= 2:
             celda, _ = self._tocar(x, y, self._actores["caras"])
-            return None if celda is None else (2, int(g["cara"][celda]))
+            if celda is None:
+                return None
+            cara = int(g["cara"][celda])
+            return (2, cara) if dim == 2 else next(((3, k) for k in self.cuerpos_de(cara)), None)
         # De lo que cae cerca del clic, lo más próximo que no esté tapado.
         if dim == 1:
             nombres, puntos = g["arista"][:, None].repeat(2, 1).ravel(), g["puntos"][g["segmentos"]]
@@ -140,6 +143,9 @@ class Vista(QtInteractor):
             if delante is None or fondo[i] <= self._proyectar(delante[None])[1][0] + 0.004 * self.talla:
                 return dim, int(nombres[i])
         return None
+
+    def cuerpos_de(self, cara):
+        return [k for k, c in enumerate(self._dibujo["cuerpos"]) if cara in c["caras"]]
 
     def _proyectar(self, puntos):
         """(píxeles, profundidad en unidades del modelo) de unos puntos."""
@@ -188,7 +194,9 @@ class Vista(QtInteractor):
 
     def _resaltar(self, dim, ids, color, nombre):
         g = self._dibujo
-        if dim == 2:
+        if dim >= 2:
+            if dim == 3:
+                ids = sorted({f for k in ids for f in g["cuerpos"][k]["caras"]})
             d = pv.PolyData.from_regular_faces(g["puntos"], g["triangulos"][np.isin(g["cara"], ids)])
         elif dim == 1:
             d = _lineas(g["puntos"], g["segmentos"][np.isin(g["arista"], ids)])
@@ -201,11 +209,15 @@ class Vista(QtInteractor):
         _adelantar(a)
 
     def _pintar_seleccion(self):
-        for d in range(3):
+        for d in range(4):
             self.remove_actor(f"elegido{d}", render=False)
             ids = [i for dim, i in self.seleccion if dim == d]
             if ids:
                 self._resaltar(d, ids, ELEGIDO, f"elegido{d}")
+        # Los demás cuerpos se ven a través, para encontrar el elegido aunque esté dentro de otro.
+        if a := self._actores.get("caras"):
+            hay_mas = len(self._dibujo["cuerpos"]) > 1
+            a.prop.opacity = 0.25 if hay_mas and any(d == 3 for d, _ in self.seleccion) else 1.0
         self.render()
 
     def elegir(self, elementos):
