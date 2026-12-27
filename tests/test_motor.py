@@ -213,17 +213,19 @@ def test_vigas_muy_rigidas_junto_a_muy_flexibles():
 
 
 @pytest.mark.parametrize("L", [1.7, 2.0, 3.1])
-@pytest.mark.parametrize("n", [100, 1000])
+@pytest.mark.parametrize("n", [100, 1000, 5000])
 def test_cadena_larga_valida(n, L):
     m = voladizo(n, L)
     m.carga(n + 1, fy=-1e3)
     r = m.resolver()
     assert r.desplazamiento(n + 1)[1] == pytest.approx(-1e3 * L**3 / (3 * 2e6), rel=1e-6)
     assert r.reaccion(1)[[1, 5]] == pytest.approx([1e3, 1e3 * L], rel=1e-6)
-    assert r.fuerzas(n // 2)[1] == pytest.approx(1e3, rel=1e-6)
+    # El cortante de un tramo muy corto pierde cifras; el momento y los desplazamientos, no.
+    assert r.fuerzas(n // 2)[1] == pytest.approx(1e3, rel=1e-6 if n <= 1000 else 1e-4)
+    assert abs(r.fuerzas(n // 2)[11]) == pytest.approx(1e3 * L / 2, rel=1e-6)
 
 
-@pytest.mark.parametrize("n", [100, 1000])
+@pytest.mark.parametrize("n", [100, 1000, 5000])
 def test_cadena_larga_con_mecanismo(n):
     m = Modelo("plano")
     m.material("m", 200e9), m.seccion("s", 0.01, Iz=1e-5)
