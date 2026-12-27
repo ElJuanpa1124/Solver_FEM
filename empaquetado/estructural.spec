@@ -5,7 +5,7 @@ import os
 import sysconfig
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 
 raiz = os.path.dirname(SPECPATH)
 # Los modelos son scripts del usuario: PyInstaller no puede ver qué módulos importan.
@@ -21,6 +21,7 @@ binarios = [(str(p), ".") for p in dict.fromkeys(p.resolve() for p in gmsh)]
 
 consola = Analysis(
     ["lanzador.py"], pathex=[raiz], hiddenimports=modulos, binaries=binarios,
+    datas=copy_metadata("pyamg"),  # PyAMG lee su propia versión al importarse
     excludes=["tkinter", "pytest", "PySide6", "pyvista", "vtk", "vtkmodules"],
 )
 # VTK importa esos módulos por su nombre al usarlos.

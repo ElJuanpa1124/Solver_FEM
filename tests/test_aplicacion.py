@@ -301,3 +301,10 @@ def test_ejemplos_en_la_ventana(ventana, nombre):
         v.que.setCurrentIndex(i)
     v.instante.setValue(1)
     v._pintar()
+
+
+def test_probar_no_se_queda_esperando_si_falta_el_archivo(ventana, tmp_path):
+    from estructural.aplicacion.ventana import _probar
+
+    assert _probar(None, ventana, str(tmp_path / "no.py"), str(tmp_path / "a.png")) == 1
+    assert "no existe" in (tmp_path / "a.txt").read_text(encoding="utf-8")
