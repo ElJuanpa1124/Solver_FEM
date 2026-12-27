@@ -10,13 +10,17 @@ requires-python = ">=3.10"
 dependencies = ["numpy", "scipy", "pyamg", "gmsh>=4.15,<5"]
 
 [project.optional-dependencies]
-desarrollo = ["pytest", "pyinstaller"]
+app = ["pyside6-essentials", "pyvista", "pyvistaqt"]
+desarrollo = ["estructural[app]", "pytest", "pyinstaller"]
 
 [project.scripts]
 estructural = "estructural.__main__:main"
 
+[project.gui-scripts]
+estructural-app = "estructural.aplicacion.ventana:main"
+
 [tool.setuptools]
-packages = ["estructural"]
+packages = ["estructural", "estructural.aplicacion"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

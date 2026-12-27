@@ -15,6 +15,11 @@ def main(argv=None):
     for salida in (sys.stdout, sys.stderr):
         if hasattr(salida, "reconfigure"):
             salida.reconfigure(encoding="utf-8")
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--trabajador"]:  # lo usa la ventana para calcular en otro proceso
+        from .aplicacion.trabajador import main as trabajador
+
+        return trabajador(argv[1:])
     p = argparse.ArgumentParser(prog="estructural", description="Análisis estructural estático lineal de vigas y sólidos")
     p.add_argument("modelo", nargs="?", help="archivo .py que define y resuelve el modelo")
     p.add_argument("--validar", action="store_true", help="compara el motor con soluciones conocidas")

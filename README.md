@@ -10,6 +10,16 @@ estructural ejemplos/armadura_parametrica.py
 pytest
 ```
 
+## Aplicación de escritorio
+
+`estructural-app` abre la ventana (`pip install -e ".[app]"`). En Windows, cada prueba de GitHub Actions deja el programa listo en el archivo `estructural-windows`: descomprímelo y abre `Estructural App.exe`.
+
+- Todo lo que haces en la ventana escribe una línea en el script, así que el modelo siempre se puede repetir, editar y guardar.
+- Haz clic en caras, aristas o puntos de la vista 3D para usarlos en un comando.
+- La pestaña Parámetros muestra los números con nombre del script. Al cambiar uno, el modelo se rehace.
+- F5 dibuja la geometría, F6 la malla y F7 resuelve. Esc detiene el cálculo.
+- En los resultados, haz clic para leer un valor.
+
 ## Barras y vigas
 
 - `Modelo("plano")`: armaduras y marcos en X-Y. `Modelo("emparrillado")`: estructura en X-Y cargada en Z. `Modelo()`: 3D.
