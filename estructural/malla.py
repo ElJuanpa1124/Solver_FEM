@@ -94,3 +94,26 @@ class Malla:
                 centros.append(c)
             inicio += len(b.con)
         return np.vstack(claves), np.concatenate(dueno), np.vstack(centros)
+
+    def escribir_vtk(self, a):
+        """Escribe la malla en un archivo abierto, en el formato de ParaView."""
+        tipos = {"tet4": 10, "tet10": 24, "hex8": 12, "hex20": 25, "pri6": 13, "pri15": 26}
+        # VTK ordena distinto algunos nodos intermedios.
+        orden = {
+            "tet10": [0, 1, 2, 3, 4, 5, 6, 7, 9, 8],
+            "hex20": [*range(8), 8, 11, 13, 9, 16, 18, 19, 17, 10, 12, 14, 15],
+            "pri15": [*range(6), 6, 9, 7, 12, 14, 13, 8, 10, 11],
+        }
+        a.write("# vtk DataFile Version 3.0\nestructural\nASCII\nDATASET UNSTRUCTURED_GRID\n")
+        a.write(f"POINTS {len(self.nodos)} double\n")
+        np.savetxt(a, self.nodos, "%.10g")
+        a.write(f"CELLS {self.elementos} {sum(b.con.size + len(b.con) for b in self.bloques)}\n")
+        for b in self.bloques:
+            con = b.con[:, orden.get(b.tipo, slice(None))]
+            np.savetxt(a, np.hstack([np.full((len(con), 1), con.shape[1]), con]), "%d")
+        a.write(f"CELL_TYPES {self.elementos}\n")
+        for b in self.bloques:
+            np.savetxt(a, np.full(len(b.con), tipos[b.tipo]), "%d")
+        a.write(f"CELL_DATA {self.elementos}\nSCALARS cuerpo int 1\nLOOKUP_TABLE default\n")
+        for b in self.bloques:
+            np.savetxt(a, np.full(len(b.con), b.cuerpo), "%d")

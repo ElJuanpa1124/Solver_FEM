@@ -9,10 +9,11 @@ from pathlib import Path
 import gmsh
 import numpy as np
 
-from . import solidos
+from . import solidos, termico
 from .errores import ErrorModelo
 from .formas import FORMAS
 from .malla import Bloque, Malla
+from .propiedades import MaterialSolido, Serie
 
 EJES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
 GDL = ("ux", "uy", "uz")
@@ -137,10 +138,12 @@ class ModeloSolido:
         self._nombre = f"{nombre}-{next(_contador)}"
         gmsh.model.add(self._nombre)
         self.cuerpos: list[Cuerpo] = []
-        self.materiales: dict[str, solidos.MaterialSolido] = {}
+        self.materiales: dict[str, MaterialSolido] = {}
         self._material_de: dict[int, str] = {}  # por volumen
         self._descendientes: dict[int, list[int]] = {}
         self._apoyos, self._cargas = [], []
+        self._termicas = []
+        self._temperatura = None
         self._gravedad = np.zeros(3)
         self._limpiar_malla_opciones()
         self._malla = None
@@ -960,7 +963,8 @@ class ModeloSolido:
     def _vivo(cuerpo):
         if not cuerpo.ids:
             raise ErrorModelo(
-                f"{cuerpo.nombre} tenía ajustes de malla y ya no existe; usa reiniciar_malla() y defínelos otra vez"
+                f"{cuerpo.nombre} ya no existe y tenía ajustes de malla o calor generado; usa reiniciar_malla() o "
+                "quitar_cargas_termicas() y defínelos otra vez"
             )
         return cuerpo
 
@@ -1016,13 +1020,19 @@ class ModeloSolido:
         return {"minima": float(q.min()), "media": float(q.mean()), "malos": int((q < 0.1).sum()), "elementos": len(q)}
 
     # ---- materiales, apoyos y cargas ------------------------------------------------
-    def material(self, nombre, E, nu=0.3, densidad=None):
-        _positivo("E", E)
-        if not -1 < nu < 0.5:
-            raise ErrorModelo("nu debe ser mayor que -1 y menor que 0.5")
-        if densidad is not None and not (math.isfinite(densidad) and densidad >= 0):
-            raise ErrorModelo("la densidad no puede ser negativa")
-        self.materiales[nombre] = solidos.MaterialSolido(float(E), float(nu), densidad)
+    def material(
+        self, nombre, E=None, nu=0.3, densidad=None, conductividad=None, calor_especifico=None,
+        dilatacion=None, T_dilatacion=None,
+    ):  # fmt: skip
+        """Define un material. Cada propiedad es un número o una tabla [(temperatura, valor), ...].
+
+        Entre los puntos de una tabla se interpola, y fuera de ellos se usa el valor del
+        extremo. La dilatación es el coeficiente secante medido desde `T_dilatacion`; sin
+        ella, desde la temperatura sin esfuerzos de `aplicar_temperatura`.
+        """
+        self.materiales[nombre] = MaterialSolido(
+            E, nu, densidad, conductividad, calor_especifico, dilatacion, T_dilatacion
+        )
         return nombre
 
     def asignar(self, material, *cuerpos):
@@ -1098,6 +1108,136 @@ class ModeloSolido:
     def gravedad(self, g):
         """Aceleración, por ejemplo (0, 0, -9.81). Necesita la densidad del material."""
         self._gravedad = _vector(g)
+
+    # ---- cargas térmicas ----------------------------------------------------------------
+    def temperatura(self, zona, T):
+        """Fija la temperatura de caras, aristas o puntos.
+
+        En las cargas térmicas, cada valor es un número, una tabla [(tiempo, valor), ...]
+        o una función del tiempo (no de la temperatura). Una cara sin carga térmica está
+        aislada. En una arista que comparten dos caras con temperaturas distintas vale la
+        última que se definió.
+        """
+        self._ids(zona, 0, 1, 2)
+        self._termicas.append(("temperatura", zona, Serie("la temperatura", T)))
+
+    def conveccion(self, caras, h, T_ambiente):
+        """Convección con coeficiente `h` y un fluido a `T_ambiente`."""
+        self._ids(caras, 2)
+        self._termicas.append(
+            ("conveccion", caras, Serie("h", h, minimo=0.0), Serie("la temperatura ambiente", T_ambiente))
+        )
+
+    def flujo_calor(self, caras, q):
+        """Calor por unidad de área; positivo entra al sólido."""
+        self._ids(caras, 2)
+        self._termicas.append(("flujo", caras, Serie("el flujo", q)))
+
+    def calor(self, caras, Q):
+        """Calor total por unidad de tiempo repartido en las caras; positivo entra."""
+        self._ids(caras, 2)
+        self._termicas.append(("calor", caras, Serie("el calor", Q)))
+
+    def generacion(self, cuerpo, q):
+        """Calor generado por unidad de volumen dentro de un cuerpo."""
+        (c,) = self._lista([cuerpo])
+        self._termicas.append(("generacion", c, Serie("la generación", q)))
+
+    def quitar_cargas_termicas(self):
+        """Borra las cargas térmicas y la temperatura aplicada, para definir otro caso."""
+        self._termicas, self._temperatura = [], None
+
+    def _problema_termico(self):
+        self._activar()
+        malla = self.malla
+        pr = termico.Problema(malla, self._material_por_volumen({b.cuerpo for b in malla.bloques}))
+        usadas = set()
+        for tipo, zona, *v in self._termicas:
+            if tipo in ("temperatura", "conveccion"):
+                nuevas = {(tipo, zona.dim, i) for i in self._ids(zona, 0, 1, 2)}
+                if nuevas & usadas:
+                    nombre = "una temperatura fija" if tipo == "temperatura" else "convección"
+                    raise ErrorModelo(
+                        f"una misma zona tiene {nombre} definida dos veces; usa quitar_cargas_termicas() antes de "
+                        "definir otro caso"
+                    )
+                usadas |= nuevas
+            if tipo == "temperatura":
+                pr.fijas.append((self._nodos(zona), *v))
+            elif tipo == "generacion":
+                pr.flujos.append((termico.generacion(malla, dict.fromkeys(self._vivo(zona).ids, 1.0)), *v))
+            else:
+                M, f, area = termico.superficie(malla, self._facetas(self._ids(zona, 2)))
+                if tipo == "conveccion":
+                    pr.convecciones.append((M, f, *v))
+                else:
+                    pr.flujos.append((f if tipo == "flujo" else f / area, *v))
+        return pr
+
+    def resolver_termico(self):
+        """Temperaturas en régimen permanente."""
+        return self._con_modelo(termico.permanente(self._problema_termico()))
+
+    def _con_modelo(self, r):
+        r.modelo = self
+        return r
+
+    def resolver_transitorio(self, duracion, pasos, inicial=20.0, metodo="euler", guardar=1):
+        """Temperaturas a lo largo del tiempo, en `pasos` iguales.
+
+        inicial: temperatura de partida, un número o un resultado térmico anterior.
+        metodo: "euler" o "crank-nicolson" (más preciso, pero oscila si la temperatura
+        cambia de golpe). Tras un cambio brusco, un paso muy corto para el tamaño de los
+        elementos da temperaturas fuera del rango posible; el resultado lo avisa.
+        guardar: conserva uno de cada tantos pasos.
+        """
+        _positivo("duracion", duracion)
+        pasos, guardar = self._cuenta(pasos), self._cuenta(guardar)
+        pr = self._problema_termico()
+        if isinstance(inicial, termico.ResultadosTermicos):
+            T0 = self._llevar(inicial, inicial.temperatura())
+        elif isinstance(inicial, (int, float, np.number)) and not isinstance(inicial, bool) and math.isfinite(inicial):
+            T0 = np.full(len(pr.malla.nodos), float(inicial))
+        else:
+            raise ErrorModelo("inicial debe ser un número o un resultado térmico")
+        return self._con_modelo(termico.transitorio(pr, T0, duracion, pasos, metodo, guardar))
+
+    def _llevar(self, r, T):
+        """Interpola un resultado térmico a la malla de este modelo."""
+        m = self._malla
+        return T.copy() if r.malla is m else termico.llevar(r.malla, T, m)
+
+    def aplicar_temperatura(self, fuente, sin_esfuerzos=20.0, tiempo=None):
+        """Usa temperaturas en el análisis estructural: dilatación y propiedades.
+
+        fuente: un resultado térmico, de este modelo o de otro con la misma geometría y
+        cualquier malla (se toma por posición: si mueves el cuerpo, calcúlalo de nuevo);
+        un número; o una función T(x, y, z). `sin_esfuerzos` es la
+        temperatura a la que el sólido no está dilatado. `tiempo` elige el instante de un
+        resultado transitorio; sin él se usa el último. Reemplaza la temperatura anterior.
+        """
+        if not math.isfinite(sin_esfuerzos):
+            raise ErrorModelo("sin_esfuerzos debe ser un número finito")
+        es_resultado = isinstance(fuente, termico.ResultadosTermicos)
+        if es_resultado:
+            fuente = (fuente, fuente.temperatura(tiempo))
+        elif tiempo is not None:
+            raise ErrorModelo("tiempo solo se usa con un resultado térmico")
+        elif not callable(fuente) and not (np.isscalar(fuente) and math.isfinite(fuente)):
+            raise ErrorModelo("la temperatura debe ser un resultado térmico, un número o una función")
+        self._temperatura = (fuente, float(sin_esfuerzos))
+
+    def _temperaturas(self):
+        """(temperatura de cada nodo o None, temperatura sin esfuerzos)."""
+        if self._temperatura is None:
+            return None, 0.0
+        fuente, T0 = self._temperatura
+        x = self._malla.nodos
+        if isinstance(fuente, tuple):
+            return self._llevar(*fuente), T0
+        if callable(fuente):
+            return np.broadcast_to(self._evaluar(fuente, x), len(x)).copy(), T0
+        return np.full(len(x), float(fuente)), T0
 
     # ---- solución ----------------------------------------------------------------------
     def _facetas(self, ids):
@@ -1189,8 +1329,9 @@ class ModeloSolido:
         if self._gravedad.any() and any(x.densidad is None for x in materiales.values()):
             raise ErrorModelo("la gravedad necesita la densidad de todos los materiales")
         r = solidos.resolver(
-            malla, materiales, self._restricciones(), self._fuerzas(), self._gravedad, formulacion, metodo
-        )
+            malla, materiales, self._restricciones(), self._fuerzas(), self._gravedad, formulacion, metodo,
+            *self._temperaturas(),
+        )  # fmt: skip
         return ResultadosGeometria(self, r)
 
 

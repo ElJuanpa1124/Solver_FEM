@@ -393,7 +393,7 @@ def test_material_sigue_a_los_pedazos(m):
     assert b.volumen == pytest.approx(0.5) and a.volumen == pytest.approx(1.5) and not p.ids
     c = m.copiar(q, (0, 5, 0))
     de = m._material_por_volumen(a.ids | q.ids | c.ids)
-    assert [de[next(iter(x.ids))].E for x in (a, q, c)] == [200e9, 70e9, 70e9]
+    assert [de[next(iter(x.ids))].E.y[0] for x in (a, q, c)] == [200e9, 70e9, 70e9]
 
 
 def test_extremos_de_un_cuerpo_pegado(m):
