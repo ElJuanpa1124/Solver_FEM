@@ -1,0 +1,175 @@
+BIEN  Kattan 5.1: armadura plana (9 valores)
+        u2x[1]                          0.00111111  referencia       0.0011
+        u3[1]                           0.00195056  referencia        0.002
+        u3[2]                          -0.00161037  referencia      -0.0016
+        R1[1]                                   -5  referencia           -5
+        R1[2]                                 1.25  referencia         1.25
+        R2[1]                                 8.75  referencia         8.75
+        esfuerzo[1]                        58333.3  referencia        58333
+        esfuerzo[2]                       -15023.1  referencia       -15023
+        esfuerzo3[1]                       -105162  referencia      -105160
+BIEN  Kattan 5.2: armadura plana con apoyo inclinado (14 valores)
+        u2[1]                          0.000605253  referencia    0.0006053
+        u2[2]                          0.000158956  referencia     0.000159
+        u3[1]                          0.000812869  referencia    0.0008129
+        u3[2]                         -0.000336553  referencia   -0.0003366
+        u4 en el plano del apoyo[1]   -0.000236717  referencia   -0.0002367
+        R1[1]                                -3.75  referencia        -3.75
+        R1[2]                               -26.25  referencia       -26.25
+        R4 normal al apoyo[1]              37.1231  referencia      37.1231
+        esfuerzo[1]                        3179.12  referencia       3179.1
+        esfuerzo[2]                        5137.97  referencia         5138
+        esfuerzo[3]                        3633.28  referencia       3633.3
+        esfuerzo por equilibrio[1]        -2929.22  referencia     -2929.24
+        esfuerzo por equilibrio[2]        -4827.79  referencia     -4827.76
+        esfuerzo por equilibrio[3]        -3383.38  referencia      -3383.4
+BIEN  Kattan 6.1: armadura espacial (15 valores)
+        u4[1]                           0.00153593  referencia       0.0015
+        u4[2]                         -0.000525056  referencia      -0.0005
+        u4[3]                                    0  referencia            0
+        R1[1]                                    0  referencia            0
+        R1[2]                                   10  referencia           10
+        R1[3]                                    8  referencia            8
+        R2[1]                                  -12  referencia          -12
+        R2[2]                                  -20  referencia          -20
+        R2[3]                                    0  referencia            0
+        R3[1]                                    0  referencia            0
+        R3[2]                                   10  referencia           10
+        R3[3]                                   -8  referencia           -8
+        esfuerzo[1]                       -12806.2  referencia       -12806
+        esfuerzo[2]                        11661.9  referencia        11662
+        esfuerzo[3]                       -12806.2  referencia       -12806
+BIEN  Kattan 7.1: viga con carga puntual (14 valores)
+        u2[1]                         -0.000925926  referencia   -0.0009259
+        u2[2]                         -0.000198413  referencia   -0.0001984
+        giro3[1]                       0.000793651  referencia    0.0007937
+        R1[1]                                13.75  referencia        13.75
+        R1[2]                                   15  referencia           15
+        R3[1]                                 6.25  referencia         6.25
+        f1[1]                                13.75  referencia        13.75
+        f1[2]                                   15  referencia           15
+        f1[3]                               -13.75  referencia       -13.75
+        f1[4]                                 12.5  referencia         12.5
+        f2[1]                                -6.25  referencia        -6.25
+        f2[2]                                -12.5  referencia        -12.5
+        f2[3]                                 6.25  referencia         6.25
+        f2[4]                          3.55271e-15  referencia            0
+BIEN  Kattan 7.2: viga continua con carga distribuida (15 valores)
+        giro[1]                         0.00270531  referencia       0.0027
+        giro[2]                        -0.00541063  referencia      -0.0054
+        giro[3]                         0.00386473  referencia       0.0039
+        f1[1]                             -1.89372  referencia      -1.8937
+        f1[2]                                    0  referencia            0
+        f1[3]                              1.89372  referencia       1.8937
+        f1[4]                             -5.68116  referencia       -5.681
+        f2[1]                              13.3913  referencia      13.3913
+        f2[2]                              5.68116  referencia        5.681
+        f2[3]                              14.6087  referencia      14.6087
+        f2[4]                             -8.11594  referencia      -8.1157
+        f3[1]                              6.08696  referencia       6.0867
+        f3[2]                              8.11594  referencia       8.1157
+        f3[3]                             -6.08696  referencia      -6.0867
+        f3[4]                              4.05797  referencia       4.0578
+BIEN  Kattan 8.1: marco plano (30 valores)
+        u2[1]                           -0.0037867  referencia      -0.0038
+        u2[2]                         -6.13323e-06  referencia            0
+        u2[3]                          0.000783082  referencia       0.0008
+        u3[1]                          -0.00377927  referencia      -0.0038
+        u3[2]                          6.13323e-06  referencia            0
+        u3[3]                           0.00140375  referencia       0.0014
+        R1[1]                              12.1897  referencia      12.1897
+        R1[2]                              8.58652  referencia       8.5865
+        R1[3]                             -21.0253  referencia     -21.0253
+        R4[1]                              7.81029  referencia       7.8103
+        R4[2]                             -8.58652  referencia      -8.5865
+        R4[3]                             -16.6286  referencia     -16.6286
+        f1[1]                              8.58652  referencia       8.5865
+        f1[2]                             -12.1897  referencia     -12.1897
+        f1[3]                             -21.0253  referencia     -21.0253
+        f1[4]                             -8.58652  referencia      -8.5865
+        f1[5]                              12.1897  referencia      12.1897
+        f1[6]                             -15.5438  referencia     -15.5438
+        f2[1]                             -7.81029  referencia      -7.8103
+        f2[2]                              8.58652  referencia       8.5865
+        f2[3]                              15.5438  referencia      15.5438
+        f2[4]                              7.81029  referencia       7.8103
+        f2[5]                             -8.58652  referencia      -8.5865
+        f2[6]                              18.8023  referencia      18.8023
+        f3[1]                             -8.58652  referencia      -8.5865
+        f3[2]                             -7.81029  referencia      -7.8103
+        f3[3]                              -6.8023  referencia      -6.8023
+        f3[4]                              8.58652  referencia       8.5865
+        f3[5]                              7.81029  referencia       7.8103
+        f3[6]                             -16.6286  referencia     -16.6286
+BIEN  Kattan 8.2: marco plano con carga distribuida (18 valores)
+        u2[1]                         -6.10316e-06  referencia            0
+        u2[2]                         -1.40925e-05  referencia            0
+        u2[3]                            -0.025284  referencia      -0.0253
+        R1[1]                             -12.2063  referencia     -12.2064
+        R1[2]                              14.1032  referencia      14.1031
+        R1[3]                             -2.80381  referencia      -2.8039
+        f1[1]                             -18.5054  referencia     -18.5054
+        f1[2]                             -2.33324  referencia      -2.3333
+        f1[3]                             -2.80381  referencia      -2.8039
+        f1[4]                              18.5054  referencia      18.5054
+        f1[5]                              2.33324  referencia       2.3333
+        f1[6]                             -5.60882  referencia       -5.609
+        f2[1]                             -12.2063  referencia     -12.2064
+        f2[2]                              14.1032  referencia      14.1031
+        f2[3]                              5.60882  referencia        5.609
+        f2[4]                              12.2063  referencia      12.2064
+        f2[5]                              17.8968  referencia      17.8969
+        f2[6]                             -13.1961  referencia     -13.1965
+BIEN  Kattan 9.1: emparrillado (15 valores)
+        uz1[1]                         -0.00331139  referencia      -0.0033
+        |giro1|[1]                     0.000970381  referencia        0.001
+        |giro1|[2]                     0.000970381  referencia        0.001
+        Rz[1]                              10.7937  referencia      10.7937
+        Rz[2]                             -1.58739  referencia      -1.5874
+        Rz[3]                              10.7937  referencia      10.7937
+        |torsión|[1]                        1.0189  referencia       1.0189
+        |torsión|[2]                             0  referencia            0
+        |torsión|[3]                        1.0189  referencia       1.0189
+        |M| en 1[1]                        11.3984  referencia      11.3984
+        |M| en 1[2]                        14.6788  referencia      14.6788
+        |M| en 1[3]                        11.3984  referencia      11.3984
+        |M| en apoyo[1]                    31.7764  referencia      31.7764
+        |M| en apoyo[2]                    5.69919  referencia       5.6992
+        |M| en apoyo[3]                    31.7764  referencia      31.7764
+BIEN  Kattan 10.1: marco espacial (24 valores)
+        u1[1]                         -7.05148e-06  referencia    -7.05e-06
+        u1[2]                         -6.65367e-08  referencia       -7e-08
+        u1[3]                           1.4177e-05  referencia    1.418e-05
+        u1[4]                          1.44779e-06  referencia     1.45e-06
+        u1[5]                          1.74858e-06  referencia     1.75e-06
+        u1[6]                          1.13605e-06  referencia     1.14e-06
+        R2[1]                              9.87207  referencia       9.8721
+        R2[2]                           -0.0305675  referencia      -0.0306
+        R2[3]                            -0.107838  referencia      -0.1078
+        R2[4]                           -0.0020269  referencia       -0.002
+        R2[5]                            -0.173997  referencia       -0.174
+        R2[6]                            0.0299465  referencia       0.0299
+        R3[1]                             0.090294  referencia       0.0903
+        R3[2]                            -0.039296  referencia      -0.0393
+        R3[3]                             -19.8477  referencia     -19.8477
+        R3[4]                             0.038675  referencia       0.0387
+        R3[5]                             0.123201  referencia       0.1232
+        R3[6]                          -0.00159048  referencia      -0.0016
+        R4[1]                            0.0376375  referencia       0.0376
+        R4[2]                            0.0698635  referencia       0.0699
+        R4[3]                           -0.0444204  referencia      -0.0444
+        R4[4]                           -0.0964418  referencia      -0.0964
+        R4[5]                          -0.00183601  referencia      -0.0018
+        R4[6]                           -0.0872036  referencia      -0.0872
+BIEN  Exacta: voladizo con cortante y carga triangular (3 valores)
+        uy                             0.000187969  referencia  0.000187969
+        uz                              0.00132344  referencia   0.00132344
+        Mz del apoyo                         -3000  referencia        -3000
+BIEN  Exacta: viga simplemente apoyada, flecha y momento al centro (3 valores)
+        flecha                        -0.000395508  referencia -0.000395508
+        momento                              22500  referencia        22500
+        esfuerzo máximo                4.21875e+06  referencia  4.21875e+06
+BIEN  Exacta: viga empotrada y articulada (3 valores)
+        R1y                                   9375  referencia         9375
+        M1                                    9375  referencia         9375
+        R2y                                   5625  referencia         5625

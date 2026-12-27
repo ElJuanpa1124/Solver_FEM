@@ -1,0 +1,36 @@
+name: Pruebas y ejecutable
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[desarrollo]"
+      - run: pytest -q
+      - run: pyinstaller --noconfirm empaquetado/estructural.spec
+      - name: Probar el ejecutable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          ./dist/estructural.exe --validar
+          Get-ChildItem ejemplos/*.py | ForEach-Object { ./dist/estructural.exe $_.FullName }
+          # Como en una computadora sin Python y en una carpeta con acentos y espacios.
+          $carpeta = New-Item -ItemType Directory "$env:RUNNER_TEMP/Análisis de prueba"
+          Copy-Item dist/estructural.exe, ejemplos/portico_3d.py $carpeta
+          Set-Location $carpeta
+          $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
+          Get-ChildItem env:PYTHON*, env:pythonLocation -ErrorAction SilentlyContinue | Remove-Item
+          ./estructural.exe portico_3d.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: estructural-windows
+          path: dist/estructural.exe
+          if-no-files-found: error
