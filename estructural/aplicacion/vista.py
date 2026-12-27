@@ -82,6 +82,13 @@ class Vista(QtInteractor):
                 return r
         return super().event(e)
 
+    def keyPressEvent(self, e):
+        # VTK trae atajos de una letra (salir, estéreo, puntos) que aquí solo confunden.
+        e.ignore()
+
+    def keyReleaseEvent(self, e):
+        e.ignore()
+
     def clic(self, x, y):
         """Elige lo que hay en un punto de la ventana, en píxeles desde abajo a la izquierda."""
         if self._resultado is not None:
@@ -107,10 +114,10 @@ class Vista(QtInteractor):
 
     def _que_hay(self, x, y):
         g, dim = self._dibujo, DIMENSION[self.modo_seleccion]
-        celda, punto = self._tocar(x, y, self._actores["caras"])
         if dim == 2:
+            celda, _ = self._tocar(x, y, self._actores["caras"])
             return None if celda is None else (2, int(g["cara"][celda]))
-        # Entre lo que cae cerca del clic, lo que está más al frente.
+        # De lo que cae cerca del clic, lo más próximo que no esté tapado.
         if dim == 1:
             nombres, puntos = g["arista"][:, None].repeat(2, 1).ravel(), g["puntos"][g["segmentos"]]
             medios = puntos[:, :1] + (puntos[:, 1:] - puntos[:, :1]) * np.linspace(0, 1, 9)[None, :, None]
@@ -122,13 +129,17 @@ class Vista(QtInteractor):
             return None
         px, fondo = self._proyectar(puntos)
         d = np.hypot(px[:, 0] - x, px[:, 1] - y)
-        cerca = d < 14 * self.devicePixelRatioF()
-        if punto is not None:
-            cerca &= fondo <= self._proyectar(punto[None])[1][0] + 0.03 * self.talla
-        if not cerca.any():
-            return None
-        i = np.flatnonzero(cerca)
-        return dim, int(nombres[i[np.argmin(d[i] / 14 + (fondo[i] - fondo[i].min()) / self.talla * 5)]])
+        cerca = np.flatnonzero(d < 14 * self.devicePixelRatioF())
+        vistos = set()
+        for i in cerca[np.argsort(d[cerca])]:
+            if nombres[i] in vistos and len(vistos) > 1:
+                continue
+            vistos.add(nombres[i])
+            # Lo tapa una cara si en su propio píxel hay algo claramente más cerca.
+            _, delante = self._tocar(*px[i], self._actores["caras"])
+            if delante is None or fondo[i] <= self._proyectar(delante[None])[1][0] + 0.004 * self.talla:
+                return dim, int(nombres[i])
+        return None
 
     def _proyectar(self, puntos):
         """(píxeles, profundidad en unidades del modelo) de unos puntos."""
@@ -267,6 +278,7 @@ class Vista(QtInteractor):
         return 0.08 * float(np.linalg.norm(np.ptp(puntos, axis=0))) / mayor if mayor > 0 else 0.0
 
     def mostrar_resultado(self, r, campo, escala=0.0, instante=0, bordes=False, corte=None, rango=None, encuadrar=False):
+        anterior = self._resultado
         self.limpiar()
         valores = np.asarray(r["campos"][campo], float)
         todos = valores
@@ -283,6 +295,7 @@ class Vista(QtInteractor):
                 width=0.07, title_font_size=15, label_font_size=13, color="black", fmt="%.4g", n_labels=7,
             ),
         )  # fmt: skip
+        nodo = anterior.get("nodo") if anterior and anterior["r"] is r else None
         self._resultado = dict(r=r, valores=valores, campo=campo, escala=escala)
         if r["clase"] == "barras":
             self._resultado_barras(r, campo, valores, escala, colores)
@@ -290,10 +303,14 @@ class Vista(QtInteractor):
             rejilla = _rejilla(r["malla"])
             self.talla = rejilla.length
             rejilla.point_data["valor"] = valores
+            rejilla.cell_data["celda"] = np.arange(rejilla.n_cells)
+            self._resultado["rejilla"] = rejilla
             if r["clase"] == "solido" and escala:
                 rejilla.points = rejilla.points + escala * r["u"]
             self._actores["solido"] = self._agregar_solido(rejilla, colores, corte, bordes)
             self._resultado["puntos"] = np.asarray(rejilla.points)
+        if nodo is not None:
+            self.leer_nodo(nodo)
         self._terminar(encuadrar)
 
     def _resultado_barras(self, r, campo, valores, escala, colores):
@@ -332,7 +349,16 @@ class Vista(QtInteractor):
         celda, punto = self._tocar(x, y, actor, 0.0005 if r["r"]["clase"] != "barras" else 0.01)
         if celda is None:
             return
-        i = int(np.linalg.norm(r["puntos"] - punto, axis=1).argmin())
+        if "rejilla" in r:
+            # Solo los nodos del elemento tocado: donde dos cuerpos se tocan sin estar unidos hay nodos repetidos.
+            nodos = np.array(r["rejilla"].get_cell(int(actor.mapper.dataset.cell_data["celda"][celda])).point_ids)
+        else:
+            nodos = np.arange(len(r["puntos"]))
+        self.leer_nodo(int(nodos[np.linalg.norm(r["puntos"][nodos] - punto, axis=1).argmin()]))
+
+    def leer_nodo(self, i):
+        r = self._resultado
+        r["nodo"] = i
         original = r["r"]["puntos"] if r["r"]["clase"] == "barras" else r["r"]["malla"]["puntos"]
         self.add_mesh(pv.PolyData(r["puntos"][i]), color="black", point_size=12, render_points_as_spheres=True,
                       name="sonda", reset_camera=False)  # fmt: skip

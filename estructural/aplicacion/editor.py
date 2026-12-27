@@ -88,7 +88,8 @@ class Editor(QPlainTextEdit):
         self._margen()
 
     def codigo(self):
-        return self.toPlainText()
+        # toPlainText cambia los espacios duros y U+2028, que pueden estar dentro de un texto.
+        return self.document().toRawText().replace("\u2029", "\n")
 
     def poner(self, texto, linea=None):
         """Cambia todo el texto en un solo paso, que se puede deshacer."""

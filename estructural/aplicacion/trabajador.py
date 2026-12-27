@@ -6,6 +6,7 @@ de Gmsh no la cierre.
 
 from __future__ import annotations
 
+import itertools
 import pickle
 import sys
 import traceback
@@ -38,14 +39,26 @@ def ejecutar(archivo, salida, modo="resolver", original=None):
         exec(compile(codigo, str(archivo), "exec"), espacio)
     except _Alto:
         pass
-    except SystemExit:
-        pass
+    except SystemExit as e:
+        if e.code not in (None, 0):
+            error = {"texto": f"el script terminó con sys.exit({e.code!r})", "linea": None}
+            print(error["texto"], file=sys.stderr)
     except BaseException as e:
         error = _describir(e, str(archivo))
         print(error["texto"], file=sys.stderr)
     finally:
         restaurar()
-        sys.path.remove(str(archivo.parent))
+        if str(archivo.parent) in sys.path:
+            sys.path.remove(str(archivo.parent))
+    if modo == "malla" and error is None:
+        # Un script a medias todavía no tiene un cálculo que genere la malla.
+        try:
+            for m in modelos:
+                if not isinstance(m, Modelo) and m._malla is None and any(c.ids for c in m.cuerpos):
+                    m.mallar()
+        except ErrorModelo as e:
+            error = {"texto": str(e), "linea": None}
+            print(error["texto"], file=sys.stderr)
     escena = {"modo": modo, "error": error, "modelos": [], "resultados": []}
     nombres = _nombres(espacio)
     for m in modelos:
@@ -83,6 +96,8 @@ def _describir(e, archivo):
             linea = marco.lineno
     if isinstance(e, ErrorModelo):
         texto = str(e)
+    elif isinstance(e, SyntaxError):
+        texto = f"error de sintaxis: {e.msg}"
     elif isinstance(e, KeyboardInterrupt):
         texto = "ejecución interrumpida"
     else:
@@ -210,7 +225,7 @@ def _geometria(m, cuerpos, variable):
         mm.field.remove(t)
     opcion("Mesh.MeshSizeMax", talla / 12)
     opcion("Mesh.MeshSizeMin", talla / 2000)
-    opcion("Mesh.MeshSizeExtendFromBoundary", 1)
+    opcion("Mesh.MeshSizeExtendFromBoundary", 0)
     opcion("Mesh.MeshSizeFromCurvature", 30)
     opcion("General.AbortOnError", 0)
     try:
@@ -293,45 +308,52 @@ def _expresiones(m, dim, ids, cuerpos, variable, talla):
                 texto = f"radio={_numero(radio[i], talla)}"
                 grupos[cuerpo, texto] = {j for j in propias if radio[j] and abs(radio[j] / radio[i] - 1) < 1e-4}
     unicas = {}
-    for solo_exteriores in (True, False):
-        for (cuerpo, filtro), grupo in grupos.items():
-            g = grupo - interiores if solo_exteriores else grupo
-            if len(g) == 1:
-                (i,) = g
-                if i in unicas or (i in interiores) == solo_exteriores:
-                    continue
-                partes = [cuerpo] * bool(cuerpo) + ["interiores=True"] * (i in interiores) + [filtro]
-                unicas[i] = f"{variable}.{metodo}({', '.join(partes)})"
-    if dim == 0:
-        # Las esquinas salen de sus tres coordenadas extremas.
-        for i in ids:
-            f = [
-                f'{e}="{t}"'
-                for e in "xyz"
-                for t in ("min", "max")
-                if i in grupos.get(("", f'{e}="{t}"'), ())
-            ]
-            comunes = [grupos["", x] for x in f]
-            if f and set.intersection(*comunes) == {i}:
-                unicas.setdefault(i, f"{variable}.{metodo}({', '.join(f)})")
-    lista = np.array([centro[i] for i in ids]).reshape(-1, 3)
+    # Con pocos filtros mejor; el radio al final, porque es una medida que puede cambiar.
     for i in ids:
-        if i in unicas:
-            continue
-        d = np.linalg.norm(lista - centro[i], axis=1)
-        otras = {j: x for j, x in zip(ids, d) if j != i}
-        extra = ["interiores=True"] if i in interiores else []
-        juntas = [j for j, x in otras.items() if x <= 100 * tol and (extra or j not in interiores)]
-        if juntas:
-            if radio[i] and not any(radio[j] and abs(radio[j] / radio[i] - 1) < 1e-4 for j in juntas):
-                extra.append(f"radio={_numero(radio[i], talla)}")
-                otras = {j: x for j, x in otras.items() if j not in juntas}
-            else:
-                continue  # no hay filtro que la distinga
-        cerca = min(otras.values(), default=talla) / 3
-        p = ", ".join(_numero(v, talla) for v in centro[i])
-        unicas[i] = f"{variable}.{metodo}({', '.join([*extra, f'cerca=(({p}), {cerca:.3g})'])})"
+        for cuerpo, propias in de.items():
+            if i not in propias:
+                continue
+            filtros = []
+            for eje in "xyz":
+                f = next((f for t in ("min", "max") if i in grupos.get((cuerpo, f := f'{eje}="{t}"'), ())), None)
+                filtros += [f] * bool(f)
+            if radio[i]:
+                filtros.append(f"radio={_numero(radio[i], talla)}")
+            for n in range(1, len(filtros) + 1):
+                for juntos in itertools.combinations(filtros, n):
+                    g = set.intersection(*(grupos[cuerpo, f] for f in juntos))
+                    if i not in interiores:
+                        g = g - interiores
+                    if g == {i}:
+                        partes = [cuerpo] * bool(cuerpo) + ["interiores=True"] * (i in interiores) + [*juntos]
+                        unicas[i] = f"{variable}.{metodo}({', '.join(partes)})"
+                        break
+                if i in unicas:
+                    break
+            if i in unicas:
+                break
+    for i in ids:
+        if i not in unicas:
+            # Última opción: el lugar de su centro. Si dos coinciden, se separan por el cuerpo o el radio.
+            for cuerpo, propias in de.items():
+                if i in propias and (partes := _por_lugar(i, propias, centro, radio, interiores, talla)):
+                    unicas[i] = f"{variable}.{metodo}({', '.join([cuerpo] * bool(cuerpo) + partes)})"
+                    break
     return {(dim, i): e for i, e in unicas.items()}
+
+
+def _por_lugar(i, propias, centro, radio, interiores, talla):
+    otras = [j for j in propias if j != i]
+    d = dict(zip(otras, np.linalg.norm(np.array([centro[j] for j in otras]).reshape(-1, 3) - centro[i], axis=1)))
+    partes = ["interiores=True"] if i in interiores else []
+    juntas = [j for j in otras if d[j] <= 1e-4 * talla and (partes or j not in interiores)]
+    if juntas:
+        if not radio[i] or any(radio[j] and abs(radio[j] / radio[i] - 1) < 1e-4 for j in juntas):
+            return None
+        partes.append(f"radio={_numero(radio[i], talla)}")
+    cerca = min((x for j, x in d.items() if j not in juntas), default=talla) / 3
+    p = ", ".join(_numero(v, talla) for v in centro[i])
+    return [*partes, f"cerca=(({p}), {cerca:.3g})"]
 
 
 def _radio(m, dim, i):

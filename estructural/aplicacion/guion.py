@@ -6,6 +6,8 @@ import ast
 import re
 from dataclasses import dataclass
 
+from ..errores import ErrorModelo
+
 TERMICOS = ("resolver_termico", "resolver_transitorio")
 CALCULO = ("resolver", *TERMICOS, "mallar", "malla", "calidad")
 
@@ -79,12 +81,18 @@ def cambiar_parametro(codigo, p: Parametro, texto):
     return "\n".join(lineas)
 
 
-def es_expresion(texto):
+def cuantos(texto):
+    """Cuántos argumentos forma el texto dentro de una llamada; 0 si no se entiende."""
     try:
-        ast.parse(texto.strip(), mode="eval")
-        return "\n" not in texto.strip()
+        # compile rechaza lo que ast.parse deja pasar, como un argumento con nombre repetido.
+        arbol = compile(f"f({texto}\n)", "campo", "eval", ast.PyCF_ONLY_AST)
+        compile(f"f({texto}\n)", "campo", "eval")
     except (SyntaxError, ValueError):
-        return False
+        return 0
+    f = arbol.body
+    if "\n" in texto or not isinstance(f, ast.Call) or not isinstance(f.func, ast.Name) or f.keywords:
+        return 0
+    return 0 if any(isinstance(a, ast.Starred) for a in f.args) else len(f.args)
 
 
 def nombre_libre(codigo, base):
@@ -97,10 +105,28 @@ def nombre_libre(codigo, base):
     return nombre
 
 
+def _bloques(s):
+    """Los bloques de sentencias de un if, for, while, with o try; ninguno si define algo."""
+    if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return []
+    r = [getattr(s, n) for n in ("body", "orelse", "finalbody") if getattr(s, n, None)]
+    return r + [h.body for h in getattr(s, "handlers", ())]
+
+
+def _sentencias(bloque):
+    for s in bloque:
+        yield s
+        for b in _bloques(s):
+            yield from _sentencias(b)
+
+
 def variable_del_modelo(codigo):
-    """(variable, "solido" o "barras") del primer modelo que crea el script, o None."""
+    """(variable, "solido" o "barras") del primer modelo que crea el script, o None.
+
+    No cuenta los que se crean dentro de una función: ahí no se puede agregar una línea.
+    """
     arbol = _arbol(codigo)
-    for s in ast.walk(arbol) if arbol else ():
+    for s in _sentencias(arbol.body if arbol else ()):
         if isinstance(s, ast.Assign) and isinstance(s.value, ast.Call) and isinstance(s.targets[0], ast.Name):
             f = s.value.func
             clase = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
@@ -109,32 +135,87 @@ def variable_del_modelo(codigo):
     return None
 
 
-def _llama(sentencia, nombres):
-    return any(isinstance(n, ast.Attribute) and n.attr in nombres for n in ast.walk(sentencia))
+def _llama(s, nombres):
+    """Si la sentencia llama a un método al ejecutarse, no solo al definir una función."""
+    if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+        return False
+    if isinstance(s, ast.Attribute) and s.attr in nombres:
+        return True
+    return any(_llama(n, nombres) for n in ast.iter_child_nodes(s))
+
+
+def _define(s, variable):
+    """Si la sentencia asigna la variable, sin contar los bloques que tenga dentro."""
+    destinos = s.targets if isinstance(s, ast.Assign) else [getattr(s, "target", None)]
+    return any(isinstance(n, ast.Name) and n.id == variable for d in destinos if d is not None for n in ast.walk(d))
+
+
+def _bloque_de(bloque, variable):
+    """(bloque, posición siguiente a la que define la variable), o None."""
+    for k, s in enumerate(bloque):
+        if _define(s, variable) and isinstance(s, (ast.Assign, ast.AnnAssign)):
+            return bloque, k + 1
+        for b in _bloques(s):
+            if r := _bloque_de(b, variable):
+                return r
+    return None
+
+
+def _usa_funciones(s, funciones):
+    """Si llama a una función del script que hace un cálculo."""
+    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in funciones for n in ast.walk(s))
 
 
 def _primera_linea(s):
     return min([s.lineno, *(d.lineno for d in getattr(s, "decorator_list", ()))])
 
 
-def insertar(codigo, orden, lugar="modelo"):
+def insertar(codigo, orden, lugar="modelo", variable="m"):
     """Agrega una línea al script. Devuelve (código, número de la línea nueva).
 
-    lugar: "modelo" la pone antes del primer cálculo, para que cuente en él; "acoplar",
-    después del último cálculo térmico; "final", al final.
+    lugar: "modelo" la pone después de crear el modelo y antes de su primer cálculo, para
+    que cuente en él; "acoplar", después del último cálculo térmico; "final", al final.
     """
     lineas = codigo.rstrip().split("\n") if codigo.strip() else []
     arbol = _arbol(codigo)
-    cuerpo = arbol.body if arbol else []
-    en = len(lineas)
+    if arbol is None:
+        raise ErrorModelo("el script tiene un error de sintaxis; corrígelo antes de agregar comandos")
+    encontrado = _bloque_de(arbol.body, variable)
+    if encontrado is None:
+        raise ErrorModelo(f"el script no define {variable} fuera de una función; escribe el comando a mano")
+    bloque, desde = encontrado
+    funciones = {
+        s.name for s in arbol.body
+        if isinstance(s, ast.FunctionDef) and any(isinstance(n, ast.Attribute) and n.attr in CALCULO for n in ast.walk(s))
+    }  # fmt: skip
+    resto = bloque[desde:]
+
+    def linea_de(sentencias, nombres, con_funciones=False):
+        return next(
+            (
+                _primera_linea(s) - 1
+                for s in sentencias
+                if _llama(s, nombres) or (con_funciones and _usa_funciones(s, funciones))
+            ),
+            None,
+        )
+
+    fin = bloque[-1].end_lineno
     if lugar == "modelo":
-        en = next((_primera_linea(s) - 1 for s in cuerpo if _llama(s, CALCULO)), en)
-        # Antes del comentario que describe el cálculo.
-        while 0 < en < len(lineas) and lineas[en - 1].lstrip().startswith("#"):
-            en -= 1
+        en = linea_de(resto, CALCULO, True)
     elif lugar == "acoplar":
-        termicos = [k for k, s in enumerate(cuerpo) if _llama(s, TERMICOS)]
-        desde = termicos[-1] + 1 if termicos else 0
-        en = next((_primera_linea(s) - 1 for s in cuerpo[desde:] if _llama(s, ("resolver",))), en)
+        termicos = [k for k, s in enumerate(resto) if _llama(s, TERMICOS)]
+        en = linea_de(resto[termicos[-1] + 1 if termicos else 0 :], ("resolver",))
+    else:
+        en = None
+    if en is None:
+        # Al final del nivel principal quedan también los comentarios; en un bloque, no.
+        en = len(lineas) if bloque is arbol.body else fin
+    else:
+        # Antes del comentario que describe el cálculo.
+        while en > 0 and lineas[en - 1].lstrip().startswith("#"):
+            en -= 1
+    sangria = lineas[bloque[0].lineno - 1][: bloque[0].col_offset] if bloque is not arbol.body else ""
+    orden = sangria + orden
     lineas.insert(en, orden)
     return "\n".join(lineas) + "\n", en + 1

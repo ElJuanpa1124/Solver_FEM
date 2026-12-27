@@ -53,6 +53,7 @@ class Comandos(QWidget):
         super().__init__()
         self.escena, self.codigo, self.modelo, self.tipo = {}, "", "m", None
         self.comando, self.entradas = None, []
+        self._de_la_vista = ""
         self.arbol = QTreeWidget()
         self.arbol.setHeaderHidden(True)
         self.arbol.setIndentation(14)
@@ -187,8 +188,15 @@ class Comandos(QWidget):
         for c, e in zip(self.comando.campos if self.comando else (), self.entradas):
             if c.tipo in SELECCION:
                 e.setText(texto)
-                return True
-        return False
+                self._de_la_vista = texto
+
+    def olvidar_seleccion(self):
+        """Quita una selección hecha en una vista anterior, donde podía ser otra cara."""
+        if self._de_la_vista:
+            for c, e in zip(self.comando.campos if self.comando else (), self.entradas):
+                if c.tipo in SELECCION and e.text() == self._de_la_vista:
+                    e.setText("")
+        self._de_la_vista = ""
 
     def _agregar(self):
         k = self.comando

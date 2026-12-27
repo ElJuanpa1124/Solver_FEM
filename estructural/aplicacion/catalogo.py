@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..errores import ErrorModelo
-from .guion import es_expresion
+from .guion import cuantos
 
 
 @dataclass(frozen=True)
@@ -200,7 +200,9 @@ BARRAS = [
         "Estructura", "Viga", "viga",
         (C("Nodo inicial", "expresion", "1"), C("Nodo final", "expresion", "2"), C("Material", "material"),
          C("Sección", "seccion"),
+         C("Hacia dónde va el peralte", "vector", "0, 0, 1", "eje_y", opcional=True),
          C("Articulada en", "opcion", "None", "articulado", ("None", '"i"', '"j"', '"ambos"'))),
+        nota="El peralte h va en esa dirección. En columnas usa 1, 0, 0. En un modelo plano déjalo vacío.",
     ),
     Comando(
         "Estructura", "Barra de armadura", "barra",
@@ -233,13 +235,11 @@ def escribir(comando, valores, modelo, variable=""):
             if c.opcional:
                 continue
             raise ErrorModelo(f"falta: {c.etiqueta}")
-        if c.clave and c.tipo == "opcion" and v == c.defecto:
-            continue
         if c.tipo in ("texto", "archivo"):
             v = repr(v).replace("'", '"') if not set("\"'\\") & set(v) else repr(v)
-        elif c.tipo == "vector" and not v.startswith("(") and "," in v:
+        elif c.tipo == "vector" and cuantos(v) > 1:
             v = f"({v})"
-        if not es_expresion(f"f({v})" if c.tipo == "cuerpos" else v):
+        if cuantos(v) != 1 and not (c.tipo == "cuerpos" and cuantos(v)):
             raise ErrorModelo(f"{c.etiqueta}: no se entiende {v!r}")
         partes.append(f"{c.clave}={v}" if c.clave else v)
     orden = f"{modelo}.{comando.metodo}({', '.join(partes)})"

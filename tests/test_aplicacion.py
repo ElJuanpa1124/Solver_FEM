@@ -4,6 +4,7 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from estructural.aplicacion import catalogo, guion
@@ -28,10 +29,32 @@ def test_insertar_antes_del_calculo():
     nuevo, linea = guion.insertar(codigo, "m.apoyo()")
     assert nuevo.split("\n")[linea - 1] == "m.apoyo()" and linea == 4
     assert guion.insertar(codigo, "z", "final")[0].endswith("print(r)\nz\n")
-    codigo = "t = m.resolver_termico()\nm.mallado(1)\nr = m.resolver()\n"
-    assert guion.insertar(codigo, "a", "acoplar")[1] == 3
-    assert guion.insertar(codigo, "a", "modelo")[1] == 1
-    assert guion.insertar("", "a") == ("a\n", 1)
+    codigo = "m = X()\nt = m.resolver_termico()\nm.mallado(1)\nr = m.resolver()\n"
+    assert guion.insertar(codigo, "a", "acoplar")[1] == 4
+    assert guion.insertar(codigo, "a", "modelo")[1] == 2
+
+
+@pytest.mark.parametrize(
+    "codigo, variable, linea, texto",
+    [
+        ("def calcular(q):\n    return q.resolver()\n\nm = X()\nr = calcular(m)\n", "m", 5, "a"),
+        ("if __name__ == '__main__':\n    m = X()\n    m.b()\n    r = m.resolver()\n", "m", 4, "    a"),
+        ("for L in (1, 2):\n    m = X(L)\n    m.b()\nprint(1)\n", "m", 4, "    a"),
+        ("def crear():\n    m = X()\n    return m\n\nq = crear()\nq.resolver()\n", "q", 6, "a"),
+        ("t = X()\nt.resolver_termico()\ne = X()\ne.b()\ne.resolver()\n", "e", 5, "a"),
+        ("m = X()\nm.b(1,\n    2)\nr = [m.resolver(\n)]\n", "m", 4, "a"),
+    ],
+)
+def test_insertar_en_scripts_con_bloques(codigo, variable, linea, texto):
+    nuevo, n = guion.insertar(codigo, "a", "modelo", variable)
+    assert (n, nuevo.split("\n")[n - 1]) == (linea, texto)
+    compile(nuevo, "x", "exec")
+
+
+def test_no_inserta_donde_no_puede():
+    for codigo in ("def f():\n    m = X()\nf()\n", "m = (", ""):
+        with pytest.raises(ErrorModelo):
+            guion.insertar(codigo, "a")
 
 
 def test_nombres_y_modelo():
@@ -50,13 +73,22 @@ def test_los_comandos_existen_y_aceptan_sus_campos(lista, clase):
                    "puntos": "m.puntos()", "zona": "m.caras()", "material": '"acero"', "seccion": '"viga"',
                    "archivo": r"C:\nuevo\pieza.step"}  # fmt: skip
         orden = catalogo.escribir(k, [c.defecto or relleno.get(c.tipo, "") for c in k.campos], "m", k.base)
-        compile(orden, "orden", "exec")
+
+        class Doble:
+            caras = aristas = puntos = lambda self: 1
+
+            def __getattr__(self, nombre):
+                assert nombre == k.metodo
+                return lambda *a, **kw: firma.bind(None, *a, **kw)
+
+        exec(orden, {"m": Doble(), "a": 1, "b": 2, "termico": 3})
 
 
 def test_formulario_rechaza_lo_que_no_se_entiende():
     k = next(k for k in catalogo.SOLIDO if k.metodo == "caja")
     assert catalogo.escribir(k, ["0, 0, 0", "(a, b, 2*c)"], "m", "x") == "x = m.caja((0, 0, 0), (a, b, 2*c))"
-    for malo in ("", "1, 2,, 3", "1; import os"):
+    assert catalogo.escribir(k, ["(1+1), 0, 0", "x"], "m") == "m.caja(((1+1), 0, 0), x)"
+    for malo in ("", "1, 2,, 3", "1; import os", "f(x=1, x=2)", "1) + (2"):
         with pytest.raises(ErrorModelo):
             catalogo.escribir(k, ["0, 0, 0", malo], "m")
 
@@ -149,6 +181,103 @@ def test_error_marca_la_linea_y_conserva_la_vista(ventana):
     v.editor.poner(v.editor.codigo() + "m.redondear(c, m.aristas(x=99), 1)\n")
     v.ejecutar("geometria"), esperar(v)
     assert v.editor.linea_error == 5 and "vacía" in v.estado.text()
+
+
+def test_la_seleccion_no_pasa_a_otra_vista(ventana):
+    v = ventana
+    v._cargar(
+        "from estructural import ModeloSolido\np = 10\nm = ModeloSolido()\nc = m.caja((0, 0, 0), (100, 20, 5))\n"
+        "for i in range(3):\n    m.restar(c, m.cilindro((15 + p * i, 10, -1), 'z', 2, 7))\n",
+        None,
+    )
+    esperar(v)
+    comando(v, "Presión")
+    v.vista.elegir([next(x for x, e in v._modelo()["expresiones"].items() if "((35, 10, 2.5)" in e)])
+    v._selecciono()
+    assert "((35, 10, 2.5)" in v.comandos.entradas[0].text() and "coordenadas fijas" in v.estado.text()
+    v.tabla.item(0, 1).setText("20")
+    esperar(v)
+    assert v.comandos.entradas[0].text() == ""
+    v.editor.poner(v.editor.codigo().replace("p = 20", "p = 25"))
+    assert v.aviso.isVisible()
+    v.vista.elegir([(2, 1)])
+    v._selecciono()
+    assert v.vista.seleccion == [] and v.comandos.entradas[0].text() == ""
+
+
+def test_malla_sin_calculo_y_varios_modelos(ventana):
+    v = ventana
+    v._cargar(
+        "from estructural import ModeloSolido, Modelo\na = ModeloSolido()\nc = a.caja((0, 0, 0), (1, 1, 1))\n"
+        "b = Modelo()\nb.nodo(0)\n",
+        None,
+    )
+    v.ejecutar("malla"), esperar(v)
+    assert v.que.currentText() == "Malla de a"
+    v.que.setCurrentText("Estructura de b")
+    assert v.comandos.modelo == "b" and v.comandos.tipo == "barras"
+    v.ejecutar("resolver"), esperar(v)
+    assert "ningún cálculo" in v.estado.text()
+
+
+def test_guardar_sin_perder_nada(ventana, tmp_path, monkeypatch):
+    v = ventana
+    ruta = tmp_path / "ñu.py"
+    original = "# dato:\u00a0uno\r\nx = 'a\u2028b'\r\n".encode()
+    ruta.write_bytes(original)
+    v.abrir(ruta), esperar(v)
+    assert v.guardar() and ruta.read_bytes() == original
+    respuestas = []
+    monkeypatch.setattr(v, "_acepta", lambda p: (respuestas.append(p), False)[1])
+    ruta.write_text("otro")
+    assert not v.guardar() and ruta.read_text() == "otro" and "Otro programa" in respuestas[0]
+    monkeypatch.setattr("estructural.aplicacion.ventana.QFileDialog.getSaveFileName", lambda *a: (str(tmp_path / "ñu"), ""))
+    assert not v.guardar(True) and "ya existe" in respuestas[1]
+    assert [p.name for p in tmp_path.iterdir()] == ["ñu.py"]
+
+
+def test_archivos_del_usuario_con_nombres_de_modulos(ventana, tmp_path):
+    v = ventana
+    (tmp_path / "estructural.py").write_text("raise RuntimeError\n")
+    ruta = tmp_path / "random.py"
+    ruta.write_text("from estructural import Modelo\nm = Modelo()\n")
+    v.abrir(ruta), esperar(v)
+    assert v.escena["error"] is None and v._modelo()["variable"] == "m"
+
+
+def test_sonda_en_cuerpos_que_solo_se_tocan(ventana):
+    v = ventana
+    v._cargar(
+        "from estructural import ModeloSolido\nm = ModeloSolido()\na = m.caja((0, 0, 0), (1, 1, 1))\n"
+        "b = m.caja((1, 0, 0), (1, 1, 1))\nm.material('x', conductividad=1)\n"
+        "m.temperatura(m.caras(a), 100), m.temperatura(m.caras(b), 0)\nr = m.resolver_termico()\n",
+        None,
+    )
+    v.ejecutar("resolver"), esperar(v)
+    v.vista.view_xz()
+    v.vista.render()
+    px, _ = v.vista._proyectar(np.array([[0.97, 0, 0.5], [1.03, 0, 0.5]]))
+    for p, valor in zip(px, ("100", "0")):
+        v.vista.clic(*p)
+        assert v.estado.text().startswith(f"Temperatura = {valor} en"), v.estado.text()
+
+
+def test_no_elige_lo_que_esta_tapado(ventana):
+    v = ventana
+    v._cargar("from estructural import ModeloSolido\nm = ModeloSolido()\nc = m.caja((0, 0, 0), (100, 100, 2))\n", None)
+    esperar(v)
+    g = v._modelo()
+    for modo, punto, esperado in (
+        ("aristas", (100, 50, 2), 'm.aristas(x="max", z="max")'),
+        ("puntos", (100, 100, 2), 'm.puntos(x="max", y="max", z="max")'),
+    ):
+        v.vista.modo_seleccion = modo
+        p = v.vista._proyectar(np.array([punto], float))[0][0]
+        for dx, dy in ((0, 0), (0, 3), (0, -3), (3, 0)):
+            v.vista.elegir([])
+            v.vista.clic(p[0] + dx, p[1] + dy)
+            assert [g["expresiones"][x] for x in v.vista.seleccion] == [esperado], (dx, dy)
+    v.vista.modo_seleccion = "caras"
 
 
 def test_detener(ventana):

@@ -67,7 +67,7 @@ def test_modos(tmp_path, capsys):
 
 @pytest.mark.parametrize(
     "malo, texto",
-    [("m.redondear(c, m.aristas(x=5), 1)", "vacía"), ("1 / 0", "ZeroDivisionError"), ("m.caja(", "SyntaxError")],
+    [("m.redondear(c, m.aristas(x=5), 1)", "vacía"), ("1 / 0", "ZeroDivisionError"), ("m.caja(", "error de sintaxis")],
 )
 def test_error_con_su_linea(tmp_path, malo, texto):
     e = correr(tmp_path, "\n".join([*CUBO.splitlines()[:4], malo, ""]))
@@ -79,3 +79,36 @@ def test_barras(tmp_path):
     r = e["resultados"][0]
     assert r["clase"] == "barras" and len(r["puntos"]) == 21 * len(e["modelos"][0]["elementos"])
     assert np.isfinite(r["u"]).all()
+
+
+@pytest.mark.parametrize(
+    "cuerpo",
+    [
+        "c = m.cilindro((0, 0, 0), 'z', 2, 5)\nm.restar(c, m.cilindro((0, 0, -1), 'z', 1, 7))",
+        "c = m.esfera((0, 0, 0), 1)\nd = m.toro((5, 0, 0), 2, 0.5)\ne = m.cono((0, 9, 0), (0, 0, 2), 1, 0)",
+        "a = m.caja((0, 0, 0), (1, 1, 1))\nb = m.caja((1, 0, 0), (1, 1, 1))",
+        "a = m.caja((0, 0, 0), (1, 1, 1))\np = m.partir(a, (0.3, 0, 0), 'x')",
+        "a = m.caja((0, 0, 0), (1, 2, 3))\nm.girar(a, punto=(0, 0, 0), eje=(1, 1, 0), angulo=33)",
+    ],
+)
+def test_expresiones_en_formas_variadas(tmp_path, cuerpo):
+    codigo = f"from estructural import ModeloSolido\nm = ModeloSolido()\n{cuerpo}\n"
+    escena = correr(tmp_path, codigo, "geometria")
+    assert escena["error"] is None
+    (g,) = escena["modelos"]
+    assert len(g["expresiones"]) == len(g["medidas"]) + len(g["vertices"])
+    espacio = {}
+    exec(codigo, espacio)
+    for (_, i), texto in g["expresiones"].items():
+        assert eval(texto, espacio).ids == {i}, texto
+    espacio["m"].cerrar()
+
+
+def test_las_aristas_de_una_caja_siguen_a_sus_medidas(tmp_path):
+    g = correr(tmp_path, "\n".join(CUBO.splitlines()[:4]), "geometria")["modelos"][0]
+    assert not any("cerca" in e for e in g["expresiones"].values())
+
+
+def test_sys_exit_con_mensaje_es_un_error(tmp_path):
+    assert "malos" in correr(tmp_path, "import sys\nsys.exit('datos malos')")["error"]["texto"]
+    assert correr(tmp_path, "import sys\nsys.exit()")["error"] is None

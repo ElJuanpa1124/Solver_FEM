@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import math
 import os
 import pickle
+import subprocess
 import sys
 import tempfile
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QElapsedTimer, QEventLoop, QProcess, QProcessEnvironment, QSettings, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtCore import QElapsedTimer, QEventLoop, QProcess, QProcessEnvironment, QSettings, QStandardPaths, Qt, QTimer
+from PySide6.QtGui import QAction, QKeySequence, QOffscreenSurface, QOpenGLContext, QSurfaceFormat
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -35,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from ..errores import ErrorModelo
 from . import guion
 from .editor import Editor
 from .formulario import Comandos
@@ -49,7 +52,28 @@ def _programa():
     if getattr(sys, "frozen", False):
         nombre = "estructural.exe" if os.name == "nt" else "estructural"
         return str(Path(sys.executable).with_name(nombre)), []
-    return sys.executable, ["-m", "estructural"]
+    # Sin la carpeta de trabajo en sys.path: un random.py del usuario impediría arrancar.
+    raiz = str(Path(__file__).parents[2])
+    orden = f"import sys; sys.path[0] = {raiz!r}; from estructural.__main__ import main; sys.exit(main(sys.argv[1:]))"
+    return sys.executable, ["-c", orden]
+
+
+def _leer(ruta):
+    """(texto con saltos \\n, salto de línea del archivo)."""
+    texto = Path(ruta).read_bytes().decode("utf-8-sig")
+    salto = "\r\n" if "\r\n" in texto else "\n"
+    return texto.replace("\r\n", "\n"), salto
+
+
+def _escribir_archivo(ruta, texto):
+    """Escribe aparte y reemplaza al final: un fallo a medias no daña el archivo que había."""
+    ruta = Path(ruta).resolve()
+    aparte = ruta.with_name(ruta.name + ".nuevo")
+    try:
+        aparte.write_bytes(texto.encode("utf-8"))
+        os.replace(aparte, ruta)
+    finally:
+        aparte.unlink(missing_ok=True)
 
 
 def ejemplos():
@@ -66,6 +90,9 @@ class Ventana(QMainWindow):
         self._temporal = tempfile.TemporaryDirectory(prefix="estructural-", ignore_cleanup_errors=True)
         self._proceso, self._modo, self._pendiente = None, None, None
         self.fallos = 0
+        self._cual = 0  # modelo que se ve, si el script crea varios
+        self._codigo_escena = None  # script con que se calculó la escena
+        self._en_disco, self._salto = None, "\n"
 
         self.editor = Editor()
         self.vista = Vista(self)
@@ -102,6 +129,8 @@ class Ventana(QMainWindow):
         self.arbol.itemClicked.connect(self._clic_modelo)
 
     def _armar_vista(self):
+        self.aviso = QLabel("El script cambió: calcula otra vez")
+        self.aviso.setStyleSheet("color: #b3541e; font-weight: bold;")
         self.que = QComboBox()
         self.que.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.campo = QComboBox()
@@ -131,6 +160,7 @@ class Ventana(QMainWindow):
         self.barra = QWidget()
         h = QHBoxLayout(self.barra)
         h.setContentsMargins(6, 4, 6, 4)
+        h.addWidget(self.aviso)
         h.addWidget(QLabel("Ver"))
         for w in (self.que, *self._de_geometria, *self._de_resultado, *self._de_deformada, *self._de_tiempo):
             h.addWidget(w)
@@ -248,8 +278,9 @@ class Ventana(QMainWindow):
         f()
         return True
 
-    def _cargar(self, codigo, archivo):
+    def _cargar(self, codigo, archivo, salto="\n"):
         self.parar()
+        self._en_disco, self._salto = codigo if archivo else None, salto
         self.archivo = archivo
         self.editor.setPlainText(codigo)
         self.editor.document().setModified(False)
@@ -262,46 +293,71 @@ class Ventana(QMainWindow):
         self._cargar(guion.SOLIDO if tipo == "solido" else guion.BARRAS, None)
 
     def _abrir(self):
-        inicio = str(self.archivo.parent) if self.archivo else QSettings().value("carpeta", "")
-        a, _ = QFileDialog.getOpenFileName(self, "Abrir", inicio, "Modelos (*.py)")
+        a, _ = QFileDialog.getOpenFileName(self, "Abrir", str(self._carpeta()), "Modelos (*.py)")
         if a:
             self.abrir(a)
 
     def abrir(self, ruta, ejemplo=False):
         ruta = Path(ruta)
         try:
-            codigo = ruta.read_text(encoding="utf-8-sig")
+            codigo, salto = _leer(ruta)
         except (OSError, UnicodeDecodeError) as e:
             QMessageBox.warning(self, TITULO, f"No se pudo abrir {ruta.name}: {e}")
             return
         if not ejemplo:
             QSettings().setValue("carpeta", str(ruta.parent))
         # Un ejemplo se abre como modelo nuevo, para no cambiar el original.
-        self._cargar(codigo, None if ejemplo else ruta)
+        self._cargar(codigo, None if ejemplo else ruta, salto)
+
+    def _pedir_ruta(self, titulo, inicio, filtro, sufijo):
+        """Pide dónde guardar. Pregunta antes de reemplazar también si se agrega la extensión."""
+        a, _ = QFileDialog.getSaveFileName(self, titulo, inicio, filtro)
+        if a and not a.lower().endswith(sufijo):
+            a += sufijo
+            if Path(a).exists() and not self._acepta(f"{Path(a).name} ya existe. ¿Reemplazarlo?"):
+                return None
+        return Path(a) if a else None
+
+    def _acepta(self, pregunta):
+        return QMessageBox.question(self, TITULO, pregunta) == QMessageBox.Yes
+
+    def _carpeta(self):
+        """Carpeta del modelo; si no se ha guardado, la última usada o Documentos."""
+        if self.archivo:
+            return self.archivo.parent
+        ultima = QSettings().value("carpeta", "")
+        documentos = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
+        return next((Path(c) for c in (ultima, documentos) if c and Path(c).is_dir()), Path.home())
 
     def guardar(self, otro=False):
-        ruta = self.archivo
+        ruta, codigo = self.archivo, self.editor.codigo()
         if ruta is None or otro is True:
-            inicio = str(ruta or Path(QSettings().value("carpeta", "") or Path.home()) / "modelo.py")
-            a, _ = QFileDialog.getSaveFileName(self, "Guardar", inicio, "Modelos (*.py)")
-            if not a:
+            inicio = str(ruta or self._carpeta() / "modelo.py")
+            ruta = self._pedir_ruta("Guardar", inicio, "Modelos (*.py)", ".py")
+            if not ruta:
                 return False
-            ruta = Path(a if a.endswith(".py") else a + ".py")
+        else:
+            try:
+                ajeno = ruta.exists() and _leer(ruta)[0] != self._en_disco
+            except (OSError, UnicodeDecodeError):
+                ajeno = True
+            if ajeno and not self._acepta(f"Otro programa cambió {ruta.name}. ¿Reemplazarlo con lo que ves aquí?"):
+                return False
         try:
-            ruta.write_text(self.editor.codigo(), encoding="utf-8")
+            _escribir_archivo(ruta, codigo.replace("\n", self._salto))
         except OSError as e:
             QMessageBox.warning(self, TITULO, f"No se pudo guardar: {e}")
             return False
-        self.archivo = ruta
+        self.archivo, self._en_disco = ruta, codigo
         QSettings().setValue("carpeta", str(ruta.parent))
         self.editor.document().setModified(False)
         self._titulo()
         return True
 
     def _imagen(self):
-        a, _ = QFileDialog.getSaveFileName(self, "Guardar imagen", "vista.png", "Imagen (*.png)")
-        if a:
-            self.vista.screenshot(a if a.endswith(".png") else a + ".png", scale=2)
+        ruta = self._pedir_ruta("Guardar imagen", str(self._carpeta() / "vista.png"), "Imagen (*.png)", ".png")
+        if ruta:
+            self.vista.screenshot(str(ruta), scale=2)
 
     def _acerca(self):
         QMessageBox.about(
@@ -333,6 +389,13 @@ class Ventana(QMainWindow):
             self.tabla.setItem(i, 1, QTableWidgetItem(x.texto))
         self.tabla.blockSignals(False)
         self._poner_comandos()
+        self._revisar_vigencia()
+
+    def _vigente(self):
+        return self._codigo_escena is None or self._codigo_escena == self.editor.codigo()
+
+    def _revisar_vigencia(self):
+        self.aviso.setVisible(not self._vigente() and self._proceso is None)
 
     def _cambio_parametro(self, fila, columna):
         p, texto = self._parametros[fila], self.tabla.item(fila, 1).text().strip()
@@ -344,18 +407,26 @@ class Ventana(QMainWindow):
             self.ejecutar("geometria")
 
     def _agregar(self, orden, lugar):
-        codigo, linea = guion.insertar(self.editor.codigo(), orden, lugar)
+        try:
+            codigo, linea = guion.insertar(self.editor.codigo(), orden, lugar, self.comandos.modelo)
+        except ErrorModelo as e:
+            self.estado.setText(str(e))
+            return
         self.editor.poner(codigo, linea)
         self.vista.elegir([])
         self.ejecutar("resolver" if lugar == "final" else "geometria")
 
     def _modelo(self):
-        return self.escena["modelos"][0] if self.escena["modelos"] else None
+        m = self.escena["modelos"]
+        return m[min(self._cual, len(m) - 1)] if m else None
 
     def _poner_comandos(self):
-        codigo = self.editor.codigo()
-        variable, tipo = guion.variable_del_modelo(codigo) or ("m", self.comandos.tipo)
-        self.comandos.actualizar(self._modelo() or {}, codigo, variable, tipo)
+        codigo, m = self.editor.codigo(), self._modelo()
+        if m and m["variable"].isidentifier() and m["variable"] in codigo:
+            variable, tipo = m["variable"], m["tipo"]
+        else:
+            variable, tipo = guion.variable_del_modelo(codigo) or ("m", self.comandos.tipo)
+        self.comandos.actualizar(m or {}, codigo, variable, tipo)
 
     # ---- ejecución --------------------------------------------------------------------------
     def ejecutar(self, modo):
@@ -369,15 +440,13 @@ class Ventana(QMainWindow):
         copia.write_text(self.editor.codigo(), encoding="utf-8")
         salida.unlink(missing_ok=True)
         original = self.archivo or copia
+        self._codigo_corrida = self.editor.codigo()
         programa, argumentos = _programa()
         p = QProcess(self)
         entorno = QProcessEnvironment.systemEnvironment()
-        if not getattr(sys, "frozen", False):
-            raiz = str(Path(__file__).parents[2])
-            entorno.insert("PYTHONPATH", os.pathsep.join(filter(None, [raiz, entorno.value("PYTHONPATH")])))
         entorno.insert("PYTHONIOENCODING", "utf-8")
         p.setProcessEnvironment(entorno)
-        p.setWorkingDirectory(str(original.parent))
+        p.setWorkingDirectory(str(self._carpeta()))
         p.setProcessChannelMode(QProcess.MergedChannels)
         p.readyRead.connect(lambda: self._escribir(bytes(p.readAll()).decode("utf-8", "replace")))
         p.finished.connect(lambda codigo, estado: self._termino(p, salida))
@@ -388,9 +457,11 @@ class Ventana(QMainWindow):
         self._ocupado(True)
         self.estado.setText(f"{ORDEN[modo]}: calculando...")
         p.start(programa, [*argumentos, "--trabajador", modo, str(copia), str(salida), str(original)])
+        p.closeWriteChannel()  # un input() del script falla en lugar de esperar para siempre
 
     def _ocupado(self, si):
         self.detener.setEnabled(si)
+        self._revisar_vigencia()
 
     def parar(self):
         self._pendiente = None
@@ -432,6 +503,8 @@ class Ventana(QMainWindow):
         if error:
             self.editor.marcar_error(error["linea"])
             self.estado.setText(error["texto"].split("\n")[0])
+        elif modo == "resolver" and not escena["resultados"]:
+            self.estado.setText("El script no tiene ningún cálculo: agrega uno del grupo Resolver")
         else:
             self.estado.setText(f"{ORDEN[modo]}: listo")
         if error and not escena["modelos"]:
@@ -439,21 +512,26 @@ class Ventana(QMainWindow):
         for r in escena["resultados"]:
             if r["resumen"] not in self.mensajes.toPlainText():
                 self._escribir(f"\n{r['titulo']}\n{r['resumen']}\n")
-        self.escena = escena
+        self.escena, self._codigo_escena = escena, self._codigo_corrida
+        self._cual = 0
+        self.vista.seleccion = []
+        self.comandos.olvidar_seleccion()
+        self._revisar_vigencia()
         self._llenar_modelo()
         self._poner_comandos()
-        m = self._modelo()
-        opciones = []
-        if m:
-            opciones.append(("Geometría" if m["tipo"] == "solido" else "Estructura", "geometria", None))
+        opciones, varios = [], len(escena["modelos"]) > 1
+        for k, m in enumerate(escena["modelos"]):
+            de = f" de {m['variable'] or k + 1}" if varios else ""
+            opciones.append((("Geometría" if m["tipo"] == "solido" else "Estructura") + de, "geometria", k))
             if m.get("malla"):
-                opciones.append(("Malla", "malla", None))
+                opciones.append((f"Malla{de}", "malla", k))
         opciones += [(f"Resultado: {r['titulo']}", "resultado", i) for i, r in enumerate(escena["resultados"])]
         self.que.blockSignals(True)
         self.que.clear()
         for texto, *dato in opciones:
             self.que.addItem(texto, dato)
-        ver = {"geometria": 0, "malla": min(1, len(opciones) - 1), "resolver": len(opciones) - 1}[modo]
+        malla = next((k for k, o in enumerate(opciones) if o[1] == "malla"), 0)
+        ver = {"geometria": 0, "malla": malla, "resolver": len(opciones) - 1}[modo]
         self.que.setCurrentIndex(0 if error else ver)
         self.que.blockSignals(False)
         self._ver()
@@ -494,7 +572,7 @@ class Ventana(QMainWindow):
     def _clic_modelo(self, item, *_):
         ids = item.data(0, Qt.UserRole)
         if ids:
-            self.que.setCurrentIndex(0)
+            self._ver_geometria()
             self.vista.elegir([tuple(x) for x in ids])
 
     def _mostrar(self, grupo, si):
@@ -504,6 +582,11 @@ class Ventana(QMainWindow):
     def _ver(self, *_):
         dato = self.que.currentData()
         clase, i = dato if dato else (None, None)
+        if clase in ("geometria", "malla") and i != self._cual:
+            self._cual = i
+            self.comandos.olvidar_seleccion()
+            self._llenar_modelo()
+            self._poner_comandos()
         r = self.escena["resultados"][i] if clase == "resultado" else None
         solido = r is not None and r["clase"] != "barras"
         self._mostrar(self._de_geometria, clase == "geometria" and self._modelo()["tipo"] == "solido")
@@ -565,11 +648,15 @@ class Ventana(QMainWindow):
             return 0.0
         automatica = self.vista.escala_automatica(r)
         self.escala.setPlaceholderText(f"auto {automatica:.3g}")
+        texto = self.escala.text().strip()
         try:
-            return float(self.escala.text()) if self.escala.text().strip() else automatica
+            v = float(texto) if texto else automatica
         except ValueError:
-            self.estado.setText("La escala debe ser un número")
+            v = math.inf
+        if not math.isfinite(v) or abs(v) > 1e6 * max(automatica, 1e-300):
+            self.estado.setText("La escala debe ser un número, no tan grande que la pieza se salga de la vista")
             return automatica
+        return v
 
     def _ver_todo(self):
         self.vista.reset_camera()
@@ -582,11 +669,20 @@ class Ventana(QMainWindow):
     def _pide_seleccion(self, tipo):
         if tipo in DIMENSION:
             self.seleccionar.setCurrentText(tipo.capitalize())
-        if tipo and self.que.count():
-            self.que.setCurrentIndex(0)
+        if tipo:
+            self._ver_geometria()
+
+    def _ver_geometria(self):
+        for k in range(self.que.count()):
+            if list(self.que.itemData(k)) == ["geometria", self._cual]:
+                self.que.setCurrentIndex(k)
 
     def _selecciono(self):
         """Convierte lo elegido en la vista en una selección del script."""
+        if not self._vigente():
+            self.vista.elegir([])
+            self.estado.setText("El script cambió después de dibujar esta vista: presiona F5 y elige otra vez")
+            return
         m = self._modelo()
         elegidos = self.vista.seleccion
         if elegidos and len({d for d, _ in elegidos}) > 1:
@@ -602,7 +698,8 @@ class Ventana(QMainWindow):
         if texto:
             medida = sum(m["medidas"].get(x, 0) for x in elegidos)
             nombre = {2: "área", 1: "longitud"}.get(elegidos[0][0])
-            self.estado.setText(texto + (f"   ({nombre} {medida:.5g})" if nombre else ""))
+            fija = "   Depende de coordenadas fijas: revísala si cambias medidas." if "cerca=" in texto else ""
+            self.estado.setText(texto + (f"   ({nombre} {medida:.5g})" if nombre else "") + fija)
 
 
 def _probar(app, v, archivo, imagen):
@@ -630,11 +727,31 @@ def _probar(app, v, archivo, imagen):
     return 0 if bien else 1
 
 
+def _opengl_sirve():
+    """Si el equipo tiene OpenGL 3.2 o posterior, que es lo que pide la vista 3D."""
+    c, s = QOpenGLContext(), QOffscreenSurface()
+    c.setFormat(QSurfaceFormat.defaultFormat())
+    if not c.create():
+        return False
+    s.setFormat(c.format())
+    s.create()
+    if not c.makeCurrent(s):
+        return False
+    f = c.format()
+    c.doneCurrent()
+    return f.version() >= (3, 2) if isinstance(f.version(), tuple) else (f.majorVersion(), f.minorVersion()) >= (3, 2)
+
+
 def main(argv=None):
     argv = sys.argv if argv is None else argv
     QApplication.setOrganizationName("estructural")
     QApplication.setApplicationName("estructural")
     app = QApplication.instance() or QApplication(argv[:1])
+    if os.name == "nt" and "QT_OPENGL" not in os.environ and not _opengl_sirve():
+        # Escritorio remoto o controlador básico: Qt trae un OpenGL por software, que hay que
+        # pedir antes de abrir el programa.
+        programa = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", __name__]
+        return subprocess.call([*programa, *argv[1:]], env={**os.environ, "QT_OPENGL": "software"})
     v = Ventana()
     sys.excepthook = v.fallo
     if argv[1:2] == ["--probar"]:
@@ -643,3 +760,7 @@ def main(argv=None):
         v.abrir(argv[1])
     v.show()
     return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

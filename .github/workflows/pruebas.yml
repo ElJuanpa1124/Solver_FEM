@@ -13,7 +13,10 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -e ".[desarrollo]"
+      # El servidor no tiene tarjeta gráfica: Qt usa su OpenGL por software.
       - run: pytest -q
+        env:
+          QT_OPENGL: software
       - run: pyinstaller --noconfirm empaquetado/estructural.spec
       - name: Probar el programa
         shell: pwsh
