@@ -17,9 +17,12 @@ from .. import __version__
 from ..errores import ErrorModelo
 from ..informe import escuchar
 from ..modelo import Modelo
+from .guion import TERMICOS
 
 MODOS = ("geometria", "malla", "temperaturas", "resolver")
 REPETIDAS = 3  # llamadas de una misma línea que se cuentan una por una; de las demás, solo el total
+TODOS = (*TERMICOS, "resolver")
+CALCULOS = {"": TODOS, "termico": TERMICOS, "estructural": ("resolver",)}  # los de cada apartado
 LENTAS = ("mallar", "resolver", "resolver_termico", "resolver_transitorio")
 ESPACIO = 1e9  # bytes que pueden ocupar las temperaturas guardadas
 SALTADO = "– no hace falta en este paso"
@@ -57,13 +60,22 @@ class Pendiente:
     def __format__(self, formato):
         return str(self)
 
-    def _falta(self, *_):
-        raise HaceFalta
 
-    __float__ = __int__ = __index__ = __bool__ = __iter__ = __len__ = __array__ = __neg__ = __abs__ = _falta
-    __lt__ = __le__ = __gt__ = __ge__ = _falta
-    __add__ = __radd__ = __sub__ = __rsub__ = __mul__ = __rmul__ = __truediv__ = __rtruediv__ = __pow__ = _falta
+def _falta(*_, **__):
+    if _actual is not None:
+        _actual.falta = True  # por si el script atrapa la excepción
+    raise HaceFalta
 
+
+for _n in (
+    "float int index complex bool iter len contains array round trunc floor ceil neg pos abs invert "
+    "eq ne lt le gt ge setitem delitem enter reduce_ex"
+).split():
+    setattr(Pendiente, f"__{_n}__", _falta)
+for _n in "add sub mul truediv floordiv mod divmod pow matmul and or xor".split():
+    setattr(Pendiente, f"__{_n}__", _falta)
+    setattr(Pendiente, f"__r{_n}__", _falta)
+Pendiente.__hash__ = object.__hash__
 
 _actual = None  # el vigía en curso; el gancho de auditoría no se puede quitar
 _enganchado = False
@@ -89,11 +101,19 @@ class Vigia:
         self._originales, self._nivel, self._abierta = [], 0, False
         self._veces, self._tiempos, self._silencio = {}, {}, None
         self._llamadas, self._leidos = 0, set()
-        self._fuera = tuple({str(Path(p).resolve()) for p in (sys.prefix, sys.base_prefix, Path(__file__).parents[2])})
+        # Python y este programa no cuentan entre los archivos que lee el script.
+        propias = (sys.prefix, sys.base_prefix, Path(__file__).parents[1])
+        self._fuera = tuple({str(Path(p).resolve()) + os.sep for p in propias})
+        self.falta = False  # si el script necesitó un resultado que se había saltado
+        self._comando = ""  # el que llamó el script y está en curso
+        self._hechos = {}
         try:
-            self._sentencias = [(s.lineno, s.end_lineno) for s in ast.parse(codigo).body]
+            self._sentencias = ast.parse(codigo).body
         except (SyntaxError, ValueError):
             self._sentencias = []
+        self._funciones = {
+            f.name: f for s in self._sentencias for f in ast.walk(s) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
 
     # ---- lo que se cuenta ------------------------------------------------------------
     def decir(self, texto=""):
@@ -101,6 +121,50 @@ class Vigia:
             self._abierta = False
             print()
         print(texto, flush=True)
+
+    # ---- lo que falta por correr ---------------------------------------------------------
+    def _en_curso(self):
+        """Posición de la sentencia del nivel principal que se está ejecutando, o None."""
+        m, linea = sys._getframe(1), None
+        while m is not None:
+            if m.f_code.co_filename == self.archivo and m.f_code.co_name == "<module>":
+                linea = m.f_lineno
+            m = m.f_back
+        return next((k for k, s in enumerate(self._sentencias) if linea and s.lineno <= linea <= s.end_lineno), None)
+
+    def _cuantos(self, s, nombres, vistas=()):
+        """(llamadas a esos métodos que tiene una sentencia, si están en un ciclo), con las funciones que usa."""
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and not vistas:
+            return 0, False
+        n, ciclo = 0, False
+        for x in ast.walk(s):
+            if isinstance(x, ast.Attribute) and x.attr in nombres:
+                n += 1
+            elif isinstance(x, ast.Call) and isinstance(x.func, ast.Name) and x.func.id not in vistas:
+                if f := self._funciones.get(x.func.id):
+                    k, c = self._cuantos(f, nombres, (*vistas, x.func.id))
+                    n, ciclo = n + k, ciclo or c
+        bucles = (ast.For, ast.While, ast.comprehension)
+        return n, ciclo or (n > 0 and any(isinstance(x, bucles) for x in ast.walk(s)))
+
+    def _quedan(self, nombres):
+        """Si después de lo que se ejecuta ahora el script todavía llama a alguno de esos métodos."""
+        k = self._en_curso()
+        if k is None:
+            return False
+        if any(self._cuantos(s, nombres)[0] for s in self._sentencias[k + 1 :]):
+            return True
+        if self.modo == "geometria":
+            return False  # de un ciclo basta dibujar el primer caso
+        n, ciclo = self._cuantos(self._sentencias[k], nombres)
+        return ciclo or n > sum(self._hechos.get((k, x), 0) for x in nombres)
+
+    def _saltar(self, nombres, texto=SALTADO):
+        """Deja sin hacer un cálculo: sigue si el script tiene más de los que interesan; si no, lo detiene."""
+        if not self._quedan(nombres):
+            raise Alto(texto)
+        self.pendientes += 1
+        return Pendiente()
 
     def _donde(self):
         """(línea, texto) de la llamada del script que se está ejecutando."""
@@ -141,6 +205,9 @@ class Vigia:
                 self._abierta = True
             inicio = time.perf_counter()
             self._nivel += 1
+            self._comando = nombre
+            en = self._en_curso(), nombre
+            self._hechos[en] = self._hechos.get(en, 0) + 1
             try:
                 r = original(modelo, *a, **k)
             except (Alto, HaceFalta) as e:
@@ -185,20 +252,17 @@ class Vigia:
         ruta = os.path.abspath(os.fsdecode(ruta))
         if escribe:
             if self.pendientes and ruta != os.path.abspath(os.devnull):
+                self.falta = True
                 raise HaceFalta  # no se escribe un archivo con resultados que faltan
         elif not ruta.startswith(self._fuera):
             self._leidos.add(ruta)
 
     def _clave(self, nombre):
         """Identifica un cálculo térmico por todo lo que el script hizo hasta él."""
-        m, linea = sys._getframe(1), None
-        while m is not None:
-            if m.f_code.co_filename == self.archivo and m.f_code.co_name == "<module>":
-                linea = m.f_lineno
-            m = m.f_back
-        fin = next((b for a, b in self._sentencias if linea and a <= linea <= b), None)
-        if fin is None:
+        en = self._en_curso()
+        if en is None:
             return None
+        fin = self._sentencias[en].end_lineno
         self._llamadas += 1
         antes = "\n".join(self.codigo.split("\n")[:fin])
         archivos = []
@@ -328,14 +392,15 @@ class Vigia:
                 self.pendientes += 1
                 return Pendiente()
             if self._ajeno(modelo):
-                if self.modo == "resolver" and self.apartado == "termico":
-                    raise Alto
                 if self.modo == "malla" and not self.de_verdad:
                     self.pendientes += 1
                     return Pendiente()
             r = self._mallar(modelo, original)
-            if self.modo == "malla" and not self._ajeno(modelo) and self._nivel <= 1:
-                raise Alto("✓ malla lista")  # la pidió el script; las de un cálculo las detiene el cálculo
+            # Una malla que pide un cálculo la detiene ese cálculo. Sin apartados, una malla pedida antes
+            # de un cálculo del otro análisis es de ese otro.
+            otros = CALCULOS[self.apartado] + (() if modelo._analisis else TERMICOS)
+            if self.modo == "malla" and self._comando == "mallar" and not self._ajeno(modelo) and not self._quedan(otros):
+                raise Alto("✓ malla lista")
             return r
 
         return mallar
@@ -352,45 +417,67 @@ class Vigia:
     def _al_resolver_termico(self, nombre, original):
         def resolver(modelo, *a, **k):
             if self.modo == "malla" and self.apartado in ("", "termico"):
-                modelo.malla
-                raise Alto("✓ malla lista")
+                self._hacer_malla(modelo)
+                if not self.de_verdad:
+                    return self._saltar(TERMICOS, "✓ malla lista")
             directo = self.modo == "resolver" and self.apartado in ("", "termico")
             r = self._termico(nombre, original, modelo, a, k, directo)
             if not isinstance(r, Pendiente):
-                self.resultados.append(r)
+                self.resultados.append((modelo, r))
+                if self.modo == "malla" and self.apartado in ("", "termico") and not self._quedan(TERMICOS):
+                    raise Alto("✓ malla lista")
             return r
 
         return resolver
 
+    def _hacer_malla(self, modelo):
+        if modelo._malla is None:
+            modelo.mallar()
+
     def _al_resolver(self, original):
         def resolver(modelo, *a, **k):
             solido = not isinstance(modelo, Modelo)
-            if self.modo == "geometria" or self.apartado == "termico":
-                raise Alto
+            if self.modo == "geometria":
+                if self.de_verdad:
+                    raise Alto
+                return self._saltar(TODOS)
+            if self.apartado == "termico":
+                if not self._quedan(TERMICOS):
+                    raise Alto
+                return original(modelo, *a, **k) if self.de_verdad else self._saltar(TERMICOS)
             if self.modo in ("malla", "temperaturas"):
+                texto = SALTADO
                 if solido:
-                    modelo.malla
-                    self.interpolar(modelo)
-                    raise Alto("✓ malla lista" if self.modo == "malla" else "✓ temperaturas en la malla estructural")
-                raise Alto
+                    self._hacer_malla(modelo)
+                    texto = "✓ malla lista"
+                    if self.interpolar(modelo):
+                        texto = "✓ temperaturas en la malla estructural"
+                if self.de_verdad and self._quedan(CALCULOS[self.apartado]):
+                    return original(modelo, *a, **k)
+                return self._saltar(CALCULOS[self.apartado], texto)
             r = original(modelo, *a, **k)
-            self.resultados.append(r)
+            self.resultados.append((modelo, r))
             return r
 
         return resolver
 
     def interpolar(self, modelo):
         """En el modo "temperaturas", las calcula en los nodos de la malla estructural."""
-        if self.modo == "temperaturas" and modelo not in [m for m, _ in self.interpoladas]:
-            T, _ = modelo._temperaturas()
-            if T is not None:
-                self.interpoladas.append((modelo, T))
+        if self.modo != "temperaturas" or modelo._temperatura is None:
+            return False
+        T, _ = modelo._temperaturas()
+        if T is None:
+            return False
+        # De un modelo que se resuelve varias veces quedan las últimas.
+        self.interpoladas = [x for x in self.interpoladas if x[0] is not modelo] + [(modelo, modelo.malla, T)]
+        return True
 
     def terminar(self):
         """Lo que falta cuando el script acaba sin llegar a la malla o a la interpolación pedidas."""
         if self.modo not in ("malla", "temperaturas"):
             return
         self._nivel += 1
+        self._comando = ""
         for m in self.modelos:
             if isinstance(m, Modelo) or not any(c.ids for c in m.cuerpos):
                 continue
@@ -401,6 +488,7 @@ class Vigia:
                     m.mallar()
                 except Alto:
                     pass
-            self.interpolar(m)
+            if not any(x[0] is m for x in self.interpoladas):
+                self.interpolar(m)
         if self.modo == "temperaturas" and not self.interpoladas:
-            raise ErrorModelo("no hay temperaturas que pasar: resuelve primero el análisis térmico")
+            raise ErrorModelo("el script no llega a pasar temperaturas a un análisis estructural")

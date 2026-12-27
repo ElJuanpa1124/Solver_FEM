@@ -38,19 +38,23 @@ def ejecutar(archivo, salida, modo="resolver", original=None, apartado="", guard
         vigia, espacio, error, _ = _correr(codigo, archivo, modo, apartado, guardados, True)
     escena = {"modo": modo, "apartado": apartado, "error": error, "modelos": [], "resultados": []}
     nombres = _nombres(espacio)
+    lugar = {}
     for m in vigia.modelos:
         try:
             nombre = nombres.get(id(m), "")
             escena["modelos"].append(_barras(m, nombre) if isinstance(m, Modelo) else _solido(m, nombre, nombres))
+            lugar[id(m)] = len(escena["modelos"]) - 1
         except Exception as e:
             # Por ejemplo, un modelo que el script ya cerró.
             if error is None and not isinstance(e, ErrorModelo):
                 raise
-    for i, r in enumerate(vigia.resultados):
-        escena["resultados"].append(_resultado(r, nombres.get(id(r), f"resultado {i + 1}")))
-    for m, T in vigia.interpoladas:
+    for i, (m, r) in enumerate(vigia.resultados):
+        dato = _resultado(r, nombres.get(id(r), f"resultado {i + 1}"))
+        escena["resultados"].append({**dato, "modelo": lugar.get(id(m)), "con_nombre": id(r) in nombres})
+    for m, malla, T in vigia.interpoladas:
         escena["resultados"].append({
-            "clase": "termico", "titulo": "Temperatura interpolada", "malla": _malla(m.malla), "campos": {"T": T},
+            "clase": "termico", "titulo": "Temperatura interpolada", "malla": _malla(malla), "campos": {"T": T},
+            "modelo": lugar.get(id(m)),
             "tiempos": None, "interpolada": True,
             "resumen": f"Temperatura en la malla estructural: de {T.min():.5g} a {T.max():.5g} en {len(T)} nodos",
         })  # fmt: skip
@@ -73,7 +77,7 @@ def _correr(codigo, archivo, modo, apartado, guardados, de_verdad):
                 pass
             except HaceFalta:
                 falta = True
-            if not falta:
+            if not (falta or vigia.falta):
                 vigia.terminar()
     except SystemExit as e:
         if e.code not in (None, 0):
@@ -83,9 +87,9 @@ def _correr(codigo, archivo, modo, apartado, guardados, de_verdad):
     finally:
         if str(archivo.parent) in sys.path:
             sys.path.remove(str(archivo.parent))
-    if error:
+    if error and not vigia.falta:
         print(f"✗ {error['texto']}", file=sys.stderr, flush=True)
-    return vigia, espacio, error, falta
+    return vigia, espacio, error, falta or vigia.falta
 
 
 def _nombres(espacio):
@@ -133,7 +137,7 @@ def _solido(m, variable, nombres):
         "materiales": list(m.materiales),
         "marcas": _marcas(m),
         # Por análisis; la de un script que no los separa va con la clave vacía.
-        "mallas": {a or "": {**_malla(x), "calidad": x.calidad} for a, x in m._mallas().items()},
+        "mallas": {a or "": _malla(x) for a, x in m._mallas().items()},
     }
     escena.update(_geometria(m, escena["cuerpos"], variable))
     return escena
@@ -171,6 +175,7 @@ def _malla(malla):
     return {
         "puntos": malla.nodos,
         "bloques": [(TIPOS_VTK[b.tipo], b.con[:, ORDEN_VTK.get(b.tipo, slice(None))], b.cuerpo) for b in malla.bloques],
+        "calidad": malla.calidad,
     }
 
 

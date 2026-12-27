@@ -209,6 +209,19 @@ def _en_apartado(codigo, lineas, bloque, desde, orden, lugar, variable, apartado
     Devuelve (posición, líneas nuevas), o None si el script calcula sin usar `analisis`.
     """
     marcas = _marcas(bloque, desde, variable)
+    if not marcas and apartado == "termico" and es_principal:
+        # Un script que solo calcula esfuerzos se divide en apartados: el térmico va antes de su cálculo.
+        # Lo que ya ajustó de la malla vale para los dos.
+        def calcula(s, nombres):
+            return _llama(s, nombres) or _usa_funciones(s, _que_calculan(bloque, nombres))
+
+        k = next((k for k in range(desde, len(bloque)) if calcula(bloque[k], CALCULO)), None)
+        if k is not None and not any(calcula(s, TERMICOS) for s in bloque):
+            en = _primera_linea(bloque[k]) - 1
+            while en > 0 and lineas[en - 1].lstrip().startswith("#"):
+                en -= 1
+            nuevas = [APARTADOS["termico"], f'{variable}.analisis("termico")', orden, ""]
+            return en, [*nuevas, APARTADOS["estructural"], f'{variable}.analisis("estructural")']
     if not marcas:
         if apartado == "geometria" or not es_principal or any(_llama(s, CALCULO) for s in bloque[desde:]):
             return None
@@ -243,6 +256,12 @@ def _en_apartado(codigo, lineas, bloque, desde, orden, lugar, variable, apartado
             return en, [orden]
     en = linea(fin)
     return (_retroceder(lineas, en) if fin < len(bloque) else en), [orden]
+
+
+def _que_calculan(bloque, nombres):
+    """Nombres de las funciones del script que llaman a alguno de esos métodos."""
+    funciones = [s for s in bloque if isinstance(s, ast.FunctionDef)]
+    return {f.name for f in funciones if any(isinstance(n, ast.Attribute) and n.attr in nombres for n in ast.walk(f))}
 
 
 def _llama_dentro(f):
@@ -329,10 +348,6 @@ def insertar(codigo, orden, lugar="modelo", variable="m", apartado=""):
     if encontrado is None:
         raise ErrorModelo(f"el script no define {variable} fuera de una función; escribe el comando a mano")
     bloque, desde = encontrado
-    funciones = {
-        s.name for s in arbol.body
-        if isinstance(s, ast.FunctionDef) and any(isinstance(n, ast.Attribute) and n.attr in CALCULO for n in ast.walk(s))
-    }  # fmt: skip
     resto = bloque[desde:]
     if apartado:
         principal = bloque is arbol.body
@@ -341,16 +356,16 @@ def insertar(codigo, orden, lugar="modelo", variable="m", apartado=""):
             en, nuevas = lugar_nuevo
             sangria = "" if principal else lineas[bloque[0].lineno - 1][: bloque[0].col_offset]
             lineas[en:en] = [sangria + x if x else x for x in nuevas]
-            return "\n".join(lineas) + "\n", en + len(nuevas)
+            return "\n".join(lineas) + "\n", en + nuevas.index(orden) + 1
         if apartado == "estructural" and lugar == "modelo":
-            lugar = "acoplar"  # después del cálculo térmico, para no cambiarlo
+            lugar = "tras el térmico"  # después del cálculo térmico, para no cambiarlo
 
     def linea_de(sentencias, nombres, con_funciones=False):
         return next(
             (
                 _primera_linea(s) - 1
                 for s in sentencias
-                if _llama(s, nombres) or (con_funciones and _usa_funciones(s, funciones))
+                if _llama(s, nombres) or (con_funciones and _usa_funciones(s, _que_calculan(arbol.body, nombres)))
             ),
             None,
         )
@@ -358,9 +373,18 @@ def insertar(codigo, orden, lugar="modelo", variable="m", apartado=""):
     fin = bloque[-1].end_lineno
     if lugar == "modelo":
         en = linea_de(resto, CALCULO, True)
-    elif lugar == "acoplar":
-        termicos = [k for k, s in enumerate(resto) if _llama(s, TERMICOS)]
-        en = linea_de(resto[termicos[-1] + 1 if termicos else 0 :], ("resolver",))
+    elif lugar in ("acoplar", "tras el térmico"):
+        con_termico = _que_calculan(arbol.body, TERMICOS)
+        termicos = [k for k, s in enumerate(resto) if _llama(s, TERMICOS) or _usa_funciones(s, con_termico)]
+        en = linea_de(resto[termicos[-1] + 1 if termicos else 0 :], ("resolver",), True)
+        if en is None and linea_de(resto, ("resolver",), True) is not None:
+            # Los esfuerzos se calculan antes que las temperaturas o en el mismo ciclo o función.
+            if lugar == "acoplar":
+                raise ErrorModelo(
+                    "el script no calcula esfuerzos después de las temperaturas; escribe a mano aplicar_temperatura "
+                    "antes del resolver que deba usarlas"
+                )
+            en = linea_de(resto, CALCULO, True)
     else:
         en = None
     if en is None:

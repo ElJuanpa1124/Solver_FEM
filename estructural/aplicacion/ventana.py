@@ -522,13 +522,15 @@ class Ventana(QMainWindow):
 
     def _firma(self, codigo, apartado):
         """De qué parte del script dependen la malla y los resultados de un análisis."""
-        m = self._modelo()
-        return guion.sin_estructural(codigo, m["variable"] if m else "m") if apartado == "termico" else codigo
+        modelos = self.escena["modelos"]
+        if apartado != "termico" or len(modelos) != 1:
+            return codigo  # con varios modelos, el apartado estructural de uno puede preparar el otro
+        return guion.sin_estructural(codigo, modelos[0]["variable"])
 
     def _revisar_vigencia(self):
         dato = self.que.currentData()
         if dato and dato[0] != "geometria":
-            vigente = self._ver_dato(dato)["firma"] == self._firma(self.editor.codigo(), self._propio())
+            vigente = self._ver_dato(dato)["firma"] == self._firma(self.editor.codigo(), dato[2])
         else:
             vigente = self._vigente()
         self.aviso.setVisible(not vigente and self._proceso is None)
@@ -724,6 +726,10 @@ class Ventana(QMainWindow):
                 for clave, malla in m.get("mallas", {}).items():
                     if (clave or apartado or ultimo) == a:
                         mallas[k] = {**malla, "firma": firma}
+            # Sin apartados en el script, la malla de un modelo puede ser ya la del otro análisis.
+            for r in partes[a]:
+                if r["clase"] != "barras" and r["modelo"] is not None:
+                    mallas[r["modelo"]] = {**r["malla"], "firma": firma}
             if mallas:
                 h["mallas"] = mallas
             for r in partes[a]:
@@ -749,8 +755,8 @@ class Ventana(QMainWindow):
         return self.hecho.get(self._propio(), {"mallas": {}, "resultados": []})
 
     def _ver_dato(self, dato):
-        clase, i = dato
-        return self._calculado()["mallas" if clase == "malla" else "resultados"][i]
+        clase, i, analisis = dato
+        return self.hecho[analisis]["mallas" if clase == "malla" else "resultados"][i]
 
     def poner_apartado(self, apartado):
         """Cambia de pestaña: sus comandos, su malla y sus resultados."""
@@ -783,10 +789,17 @@ class Ventana(QMainWindow):
     def pasar_temperaturas(self):
         """Pide qué temperaturas usar, escribe el paso en el script y las interpola en la malla estructural."""
         codigo, m = self.editor.codigo(), self.comandos.modelo
-        termicos = guion.resultados_termicos(codigo)
+        termicos = dict(guion.resultados_termicos(codigo))
+        # También los que el script guarda en una lista o recibe de una función, si ya se calcularon.
+        for r in self.hecho["termico"]["resultados"]:
+            if r["con_nombre"]:
+                termicos.setdefault(r["titulo"], r["tiempos"] is not None)
+        termicos = list(termicos.items())
         if not termicos:
             QMessageBox.information(
-                self, TITULO, "Todavía no hay un cálculo térmico. En la pestaña Térmico, agrega uno del grupo Resolver.",
+                self, TITULO,
+                "No encuentro un resultado térmico con nombre en el script. En la pestaña Térmico, agrega un cálculo del "
+                "grupo Resolver o, si el script ya tiene uno, resuélvelo primero.",
             )  # fmt: skip
             return
         antes = guion.temperatura_actual(codigo, m)
@@ -834,22 +847,23 @@ class Ventana(QMainWindow):
         d.campos = {"fuente": fuente, "tiempo": tiempo, "sin_esfuerzos": sin_esfuerzos, "aceptar": aceptar}
         d.open()
 
-    def _llenar_que(self, modo):
+    def _llenar_que(self, modo, elegir=None):
         """Pone en la lista lo que se puede ver en esta pestaña y muestra lo que corresponde al modo."""
         escena, hecho = self.escena, self._calculado()
-        opciones, varios = [], len(escena["modelos"]) > 1
+        opciones, varios, propio = [], len(escena["modelos"]) > 1, self._propio()
         for k, m in enumerate(escena["modelos"]):
             de = f" de {m['variable'] or k + 1}" if varios else ""
-            opciones.append((("Geometría" if m["tipo"] == "solido" else "Estructura") + de, "geometria", k))
+            opciones.append((("Geometría" if m["tipo"] == "solido" else "Estructura") + de, "geometria", k, ""))
             if k in hecho["mallas"]:
-                opciones.append((f"Malla{de}", "malla", k))
-        opciones += [(f"Resultado: {r['titulo']}", "resultado", i) for i, r in enumerate(hecho["resultados"])]
+                opciones.append((f"Malla{de}", "malla", k, propio))
+        opciones += [(f"Resultado: {r['titulo']}", "resultado", i, propio) for i, r in enumerate(hecho["resultados"])]
         self.que.blockSignals(True)
         self.que.clear()
         for texto, *dato in opciones:
             self.que.addItem(texto, dato)
         malla = next((k for k, o in enumerate(opciones) if o[1] == "malla"), 0)
-        self.que.setCurrentIndex({"geometria": 0, "malla": malla}.get(modo, len(opciones) - 1))
+        ver = {"geometria": 0, "malla": malla}.get(modo, len(opciones) - 1)
+        self.que.setCurrentIndex(next((k for k, o in enumerate(opciones) if list(o[1:]) == elegir), ver))
         self.que.blockSignals(False)
         self._ver()
 
@@ -958,14 +972,18 @@ class Ventana(QMainWindow):
 
     def _ver(self, *_):
         dato = self.que.currentData()
-        clase, i = dato if dato else (None, None)
+        clase, i, analisis = dato if dato else (None, None, "")
         if clase in ("geometria", "malla") and i != self._cual:
-            self._cual = i
+            propio, self._cual = self._propio(), i
             self._olvidar_seleccion()
             self._llenar_modelo()
             self._poner_comandos()
-            if [clase, i] != self.que.currentData():
-                return  # al cambiar de tipo de modelo se volvió a llenar la lista
+            if self._propio() != propio:
+                # De barras a sólido o al revés: cambian las pestañas y lo que hay en la lista.
+                if analisis and self.comandos.tipo == "solido":
+                    self.poner_apartado(analisis)
+                self._llenar_que("geometria", list(dato))
+                return
         r = self._ver_dato(dato) if clase == "resultado" else None
         solido = r is not None and r["clase"] != "barras"
         self._mostrar(self._de_geometria, clase == "geometria" and self._modelo()["tipo"] == "solido")
@@ -998,6 +1016,7 @@ class Ventana(QMainWindow):
         if not dato:
             self.vista.limpiar()
             self.vista.render()
+            self._revisar_vigencia()
             return
         clase = dato[0]
         encuadrar = self._encuadrar
@@ -1059,7 +1078,7 @@ class Ventana(QMainWindow):
 
     def _ver_geometria(self):
         for k in range(self.que.count()):
-            if list(self.que.itemData(k)) == ["geometria", self._cual]:
+            if list(self.que.itemData(k))[:2] == ["geometria", self._cual]:
                 self.que.setCurrentIndex(k)
 
     def _selecciono(self):

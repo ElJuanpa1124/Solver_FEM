@@ -360,6 +360,42 @@ def test_termico_y_estructural_por_separado(ventana):
     assert v.aviso.isVisible()
 
 
+def test_barras_solido_y_termicos_en_una_lista(ventana):
+    v = ventana
+    v._cargar(
+        "from estructural import ModeloSolido, Modelo\nb = Modelo('plano')\nb.material('x', 200e9)\n"
+        "b.seccion_rectangular('s', 0.1, 0.1)\nb.nodo(0), b.nodo(1)\nb.viga(1, 2, 'x', 's')\nb.apoyo(1)\n"
+        "b.carga(2, fy=-1)\nrb = b.resolver()\n"
+        "s = ModeloSolido()\nc = s.caja((0, 0, 0), (4, 1, 1))\ns.material('x', 200e9, 0.3, conductividad=50, dilatacion=1e-5)\n"
+        "s.mallado(0.9)\ns.temperatura(s.caras(x='min'), 100), s.temperatura(s.caras(x='max'), 20)\n"
+        "ts = []\nts.append(s.resolver_termico())\ns.mallado(0.7)\ns.apoyo(s.caras(x='min'))\n"
+        "s.aplicar_temperatura(ts[0], 20)\nrs = s.resolver()\n",
+        None,
+    )
+    v.ejecutar("resolver"), esperar(v)
+    assert v.escena["error"] is None, v.escena["error"]
+    for texto in ("Estructura de b", "Geometría de s", "Estructura de b", "Resultado: rb", "Geometría de s"):
+        v.que.setCurrentText(texto)
+        assert v.que.currentText() == texto
+    for a in ("termico", "estructural", "geometria"):
+        v.poner_apartado(a)
+        for k in range(v.que.count()):
+            if k < v.que.count():
+                v.que.setCurrentIndex(k)
+        if v.comandos.tipo == "barras":
+            v.que.setCurrentText("Geometría de s")
+    assert not v.fallos and not v.aviso.isVisible()
+    termica, estructural = (v.hecho[a]["mallas"][1]["puntos"] for a in ("termico", "estructural"))
+    assert len(termica) < len(estructural)
+    v.pasar.trigger()
+    assert v.dialogo.campos["fuente"].currentText() == "ts[0]"
+    v.dialogo.reject()
+    # Con dos modelos, cualquier cambio en el script marca como viejo lo calculado.
+    v.poner_apartado("termico")
+    v.editor.poner(v.editor.codigo() + "\nx = 1\n")
+    assert v.aviso.isVisible()
+
+
 def test_resaltar_filtrar_y_contar_cuerpos(ventana):
     v = ventana
     v._cargar(
@@ -446,3 +482,34 @@ def test_cada_orden_va_en_su_apartado():
     assert guion.temperatura_actual(codigo) == {"fuente": "t", "sin_esfuerzos": "30"}
     assert guion.resultados_termicos(codigo) == [("t", False)]
     assert "resolver()" not in guion.sin_estructural(codigo) and "resolver_termico" in guion.sin_estructural(codigo)
+
+
+@pytest.mark.parametrize(
+    "resto",
+    [
+        "r = calcular(m)\n",
+        "for i in (1, 2):\n    t = m.resolver_termico()\n    r = m.resolver()\n",
+        "r = m.resolver()\nt = m.resolver_termico()\n",
+        "t = m.resolver_termico()\nr = calcular(m)\n",
+    ],
+)
+def test_una_carga_siempre_va_antes_de_su_calculo(resto):
+    codigo = "def calcular(q):\n    return q.resolver()\nm = X()\nm.b()\n" + resto
+    lineas = guion.insertar(codigo, "a", "modelo", "m", "estructural")[0].split("\n")
+    calculo = next(k for k, x in enumerate(lineas) if "= calcular(" in x or ("resolver()" in x and "return" not in x))
+    assert lineas.index("a") <= calculo
+    if "termico" in resto and "calcular" not in resto:
+        with pytest.raises(ErrorModelo, match="a mano"):
+            guion.poner_temperatura(codigo, "m.aplicar_temperatura(t)", "m")
+
+
+def test_agregar_el_termico_a_un_script_estructural():
+    codigo = "m = X()\nm.mallado(1)\n# Cálculo\nr = m.resolver()\n"
+    for orden, lugar in (("m.mallado(5)", "modelo"), ("t = m.resolver_termico()", "final"), ("m.temperatura()", "modelo")):
+        codigo, n = guion.insertar(codigo, orden, lugar, "m", "termico")
+        assert codigo.split("\n")[n - 1] == orden
+    codigo, _ = guion.poner_temperatura(codigo, "m.aplicar_temperatura(t)", "m")
+    assert [x for x in codigo.split("\n") if x and x[0] != "#"] == [
+        "m = X()", "m.mallado(1)", 'm.analisis("termico")', "m.mallado(5)", "m.temperatura()", "t = m.resolver_termico()",
+        'm.analisis("estructural")', "m.aplicar_temperatura(t)", "r = m.resolver()",
+    ]  # fmt: skip

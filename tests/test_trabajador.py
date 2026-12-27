@@ -223,3 +223,58 @@ def test_la_consola_cuenta_cada_comando(tmp_path, capsys):
     ):  # fmt: skip
         assert esperado in texto.out, esperado
     assert "✗ Línea 18: no existe el material" in texto.err
+
+
+# ---- scripts que mezclan los cálculos --------------------------------------------------
+BASE = PLACA[: PLACA.index("m.analisis")]
+CARGAS = 'm.temperatura(m.caras(x="min"), 100), m.temperatura(m.caras(x="max"), 20), m.apoyo(m.caras(x="min"))\n'
+
+
+def tmax(e):
+    return [round(float(r["campos"]["T"].max())) for r in e["resultados"] if r["clase"] == "termico"]
+
+
+def test_el_termico_se_alcanza_despues_de_un_calculo_estructural(tmp_path):
+    codigo = BASE + CARGAS + "m.mallado(0.9)\nr = m.resolver()\nt = m.resolver_termico()\n"
+    e = correr_apartado(tmp_path, codigo, "resolver", "termico")
+    assert [r["titulo"] for r in e["resultados"]] == ["t"]
+    # Aunque el script use en medio los números de los esfuerzos.
+    e = correr_apartado(tmp_path, codigo.replace("t =", "print(r.maximo('vm'))\nt ="), "resolver", "termico")
+    assert tmax(e) == [100]
+    codigo += "m.aplicar_temperatura(t, 20)\nr2 = m.resolver()\n"
+    e = correr_apartado(tmp_path, codigo, "temperaturas", "estructural")
+    assert tmax(e) == [100, 100] and e["resultados"][1]["titulo"] == "Temperatura interpolada"
+
+
+def test_ciclos_y_varios_modelos(tmp_path):
+    codigo = BASE + "m.mallado(0.9), m.apoyo(m.caras(x='min'))\n"
+    codigo += (
+        "def paso(T):\n    m.quitar_cargas_termicas()\n    m.temperatura(m.caras(x='max'), 0)\n    m.temperatura(m.caras(x='min'), T)\n    t = m.resolver_termico()\n"
+        "    m.aplicar_temperatura(t, 20)\n    return t, m.resolver()\nfor T in (100, 200, 300):\n    t, r = paso(T)\n"
+    )
+    assert tmax(correr_apartado(tmp_path, codigo, "resolver", "termico")) == [100, 200, 300]
+    assert tmax(correr_apartado(tmp_path, codigo, "temperaturas", "estructural"))[-1] == 300
+    otro = PLACA.replace("m = ", "n = ").replace("m.", "n.").replace("100)", "500)")
+    e = correr_apartado(tmp_path, PLACA + otro, "resolver", "termico")
+    assert tmax(e) == [100, 500] and [r["modelo"] for r in e["resultados"]] == [0, 1]
+
+
+def test_la_malla_estructural_no_es_la_termica(tmp_path):
+    codigo = BASE + CARGAS + "m.mallado(0.9)\n{0}t = m.resolver_termico()\n{1}m.mallado(0.4)\n{0}r = m.resolver()\n"
+    tamanos = set()
+    for a in ("", "m.mallar()\n"):
+        for b in ("", "x = round(t.T.max(), 1) // 2\n", "try:\n    x = float(t.T.max())\nexcept:\n    x = 0\n"):
+            e = correr_apartado(tmp_path, codigo.format(a, b), "malla", "estructural")
+            tamanos.add(len(e["modelos"][0]["mallas"][""]["puntos"]))
+    assert len(tamanos) == 1 and tamanos.pop() > 700
+    e = correr_apartado(tmp_path, codigo.format("m.mallar()\n", ""), "malla", "termico")
+    assert len(e["modelos"][0]["mallas"][""]["puntos"]) < 300
+
+
+def test_no_guarda_numeros_falsos_si_el_script_atrapa_todo(tmp_path):
+    codigo = PLACA.replace(
+        'm.analisis("estructural")\n',
+        'm.analisis("estructural")\ntry:\n    L = float(termico.T.max())\nexcept:\n    L = 0\nd = m.caja((9, 0, 0), (1 + L, 1, 1))\n',
+    )
+    e = correr_apartado(tmp_path, codigo, "malla", "estructural")
+    assert e["modelos"][0]["cuerpos"][1]["volumen"] == pytest.approx(101)
