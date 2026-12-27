@@ -1,7 +1,25 @@
-"""Análisis estructural estático lineal con barras y vigas en 2D y 3D."""
+"""Análisis estructural estático lineal: barras y vigas, y sólidos 3D."""
 
-from .modelo import ErrorModelo, ErrorPrecision, Mecanismo, Modelo
+from .errores import ErrorModelo, ErrorPrecision, Mecanismo
+from .modelo import Modelo
 from .resultados import Resultados
 
-__version__ = "0.1.0"
-__all__ = ["Modelo", "Resultados", "ErrorModelo", "Mecanismo", "ErrorPrecision", "__version__"]
+__version__ = "0.2.0"
+__all__ = [
+    "Modelo",
+    "ModeloSolido",
+    "Resultados",
+    "ErrorModelo",
+    "Mecanismo",
+    "ErrorPrecision",
+    "__version__",
+]
+
+
+def __getattr__(nombre):
+    # Gmsh tarda en cargar y las barras y vigas no lo necesitan.
+    if nombre == "ModeloSolido":
+        from .geometria import ModeloSolido
+
+        return ModeloSolido
+    raise AttributeError(nombre)

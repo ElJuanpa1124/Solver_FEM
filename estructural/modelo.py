@@ -11,6 +11,7 @@ import scipy.sparse as sp
 from scipy.sparse.linalg import splu
 
 from . import elementos as el
+from .errores import ErrorModelo, ErrorPrecision, Mecanismo
 
 GDL = ("ux", "uy", "uz", "rx", "ry", "rz")
 FUERZAS = ("fx", "fy", "fz", "mx", "my", "mz")
@@ -24,18 +25,6 @@ APOYOS = {
     "fijo": GDL,
     "articulado": ("ux", "uy", "uz"),
 }
-
-
-class ErrorModelo(ValueError):
-    """Un dato del modelo no es válido."""
-
-
-class Mecanismo(ErrorModelo):
-    """La estructura se puede mover sin deformarse."""
-
-
-class ErrorPrecision(ErrorModelo):
-    """El sistema está tan mal condicionado que la solución no es confiable."""
 
 
 @dataclass

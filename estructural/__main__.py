@@ -15,7 +15,7 @@ def main(argv=None):
     for salida in (sys.stdout, sys.stderr):
         if hasattr(salida, "reconfigure"):
             salida.reconfigure(encoding="utf-8")
-    p = argparse.ArgumentParser(prog="estructural", description="Análisis estructural estático lineal")
+    p = argparse.ArgumentParser(prog="estructural", description="Análisis estructural estático lineal de vigas y sólidos")
     p.add_argument("modelo", nargs="?", help="archivo .py que define y resuelve el modelo")
     p.add_argument("--validar", action="store_true", help="compara el motor con soluciones conocidas")
     p.add_argument("--detalle", action="store_true", help="con --validar, muestra cada valor")
