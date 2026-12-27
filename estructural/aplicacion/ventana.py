@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 import os
 import pickle
-import subprocess
 import sys
 import tempfile
 import traceback
@@ -739,7 +738,7 @@ def _opengl_sirve():
         return False
     f = c.format()
     c.doneCurrent()
-    return f.version() >= (3, 2) if isinstance(f.version(), tuple) else (f.majorVersion(), f.minorVersion()) >= (3, 2)
+    return (f.majorVersion(), f.minorVersion()) >= (3, 2)
 
 
 def main(argv=None):
@@ -747,11 +746,18 @@ def main(argv=None):
     QApplication.setOrganizationName("estructural")
     QApplication.setApplicationName("estructural")
     app = QApplication.instance() or QApplication(argv[:1])
-    if os.name == "nt" and "QT_OPENGL" not in os.environ and not _opengl_sirve():
-        # Escritorio remoto o controlador básico: Qt trae un OpenGL por software, que hay que
-        # pedir antes de abrir el programa.
-        programa = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", __name__]
-        return subprocess.call([*programa, *argv[1:]], env={**os.environ, "QT_OPENGL": "software"})
+    if not _opengl_sirve():
+        # Sin esto, VTK cierra el programa de golpe. El OpenGL por software de Qt tampoco alcanza.
+        texto = (
+            "La vista 3D necesita OpenGL 3.2 o posterior y este equipo no lo ofrece. Instala el controlador de la "
+            "tarjeta gráfica desde la página del fabricante. Si usas un escritorio remoto, abre el programa en la "
+            "computadora misma.\n\nMientras tanto puedes resolver modelos en una consola: estructural.exe modelo.py"
+        )
+        if argv[1:2] == ["--probar"]:
+            Path(argv[3]).with_suffix(".txt").write_text(texto, encoding="utf-8")
+        else:
+            QMessageBox.critical(None, TITULO, texto)
+        return 1
     v = Ventana()
     sys.excepthook = v.fallo
     if argv[1:2] == ["--probar"]:
