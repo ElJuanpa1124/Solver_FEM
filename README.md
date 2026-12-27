@@ -1,7 +1,7 @@
 # Solver_FEM
 An open code FEM static strucutral software for student and research analisis
 
-Motor de análisis estático lineal con barras y vigas en 2D y 3D, manejado con scripts de Python.
+Motor de análisis estático lineal con barras, vigas y sólidos 3D, manejado con scripts de Python.
 
 ```
 pip install -e ".[desarrollo]"
@@ -10,7 +10,26 @@ estructural ejemplos/armadura_parametrica.py
 pytest
 ```
 
+## Barras y vigas
+
 - `Modelo("plano")`: armaduras y marcos en X-Y. `Modelo("emparrillado")`: estructura en X-Y cargada en Z. `Modelo()`: 3D.
 - Usa cualquier sistema de unidades coherente (N, m, Pa o kN, m, kPa).
 - El eje local `x` va del nodo i al j. `Iz` flexiona en el plano local x-y e `Iy` en el x-z. Si no das `eje_y`, el eje local `y` es horizontal.
 - Las reacciones son las fuerzas del apoyo sobre la estructura.
+
+## Sólidos 3D
+
+`ModeloSolido` reúne geometría, malla, cargas y solución. Hay ejemplos en `ejemplos/mensula_solida.py` y `ejemplos/bloque_partido.py`.
+
+| Tarea | Comandos |
+|---|---|
+| Crear | `caja` `cilindro` `cilindro_eliptico` `cono` `esfera` `toro` `extruir` `revolucionar` `importar` (STEP, IGES, BREP) |
+| Modificar | `unir` `restar` `intersecar` `partir` `unir_caras` `redondear` `achaflanar` `mover` `girar` `copiar` `eliminar` |
+| Seleccionar | `caras` `aristas` `puntos`, con filtros como `x="max"`, `normal="z"`, `radio=5`, `dentro=...`, y las operaciones `+` `-` `&` |
+| Mallar | `mallado` (tamaño, orden, curvatura) `refinar` (cara, arista, punto, cuerpo, caja o esfera) `dividir_aristas` `estructurar` (hexaedros) `calidad` |
+| Cargar | `apoyo` `presion` `traccion` `fuerza` `momento` `gravedad` |
+| Resultados | `campo` `valores` `maximo` `en` `reaccion` `resumen` `guardar_vtk` (ParaView) |
+
+- Dos cuerpos que se tocan no están pegados hasta usar `unir_caras`. No hay contacto con separación ni fricción.
+- Elementos: tetraedros, hexaedros y prismas, lineales o cuadráticos. Los hexaedros piden cuerpos de seis caras; `partir` ayuda a obtenerlos.
+- Gmsh genera la geometría y la malla. Su licencia es GPL 2 o posterior, y se aplica al programa cuando se distribuye con ella.
