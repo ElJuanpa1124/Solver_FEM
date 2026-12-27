@@ -115,6 +115,7 @@ class Ventana(QMainWindow):
         self.vista.sonda.connect(self.estado.setText)
         self.editor.textChanged.connect(self._cambio_texto)
         self.editor.modificationChanged.connect(self._titulo)
+        self._ventana_guia = None
         self.nuevo("solido")
         pantalla = QApplication.primaryScreen().availableSize()
         self.resize(min(1500, pantalla.width()), min(900, pantalla.height() - 30))
@@ -384,7 +385,8 @@ class Ventana(QMainWindow):
         g.setWindowTitle("Guía de uso")
         g.setSearchPaths([str(carpeta)])
         g.document().setMarkdown((carpeta / "guia.md").read_text(encoding="utf-8"))
-        g.resize(900, 800)
+        pantalla = self.screen().availableSize()
+        g.resize(min(900, pantalla.width()), min(800, pantalla.height() - 40))
         g.moveCursor(QTextCursor.Start)
         g.show()
 
@@ -402,6 +404,8 @@ class Ventana(QMainWindow):
         self.parar()
         self.vista.close()
         self._temporal.cleanup()
+        if self._ventana_guia:
+            self._ventana_guia.close()
         super().closeEvent(e)
 
     # ---- cambios al script -----------------------------------------------------------------
@@ -793,7 +797,8 @@ def main(argv=None):
         texto = (
             "La vista 3D necesita OpenGL 3.2 o posterior y este equipo no lo ofrece. Instala el controlador de la "
             "tarjeta gráfica desde la página del fabricante. Si usas un escritorio remoto, abre el programa en la "
-            "computadora misma.\n\nMientras tanto puedes resolver modelos en una consola: estructural.exe modelo.py"
+            "computadora misma.\n\nMientras tanto puedes resolver modelos en una consola con estructural.exe, que está "
+            "en la carpeta del programa."
         )
         if argv[1:2] == ["--probar"]:
             Path(argv[3]).with_suffix(".txt").write_text(texto, encoding="utf-8")

@@ -57,14 +57,25 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
           $version = python -c "import estructural; print(estructural.__version__)"
           & $iscc /Qp "/DVersion=$version" empaquetado/instalador.iss
-          $destino = "$env:RUNNER_TEMP/instalado"
-          $p = Start-Process dist/instalar-analisis-estructural.exe -PassThru -Wait -ArgumentList `
-            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$destino`""
-          if ($p.ExitCode -ne 0) { throw "el instalador falló (código $($p.ExitCode))" }
+          $destino = "$env:LOCALAPPDATA/Programs/Analisis estructural"
+          # La segunda vez actualiza: debe borrar las bibliotecas que ya no existen.
+          foreach ($vez in 1, 2) {
+            $p = Start-Process dist/instalar-analisis-estructural.exe -PassThru -Wait -ArgumentList `
+              "/CURRENTUSER", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+            if ($p.ExitCode -ne 0) { throw "el instalador falló (código $($p.ExitCode))" }
+            if ($vez -eq 1) { Set-Content "$destino/_internal/vieja.dll" "x" }
+          }
+          if (Test-Path "$destino/_internal/vieja.dll") { throw "la actualización deja bibliotecas viejas" }
+          if (-not (Test-Path "$destino/_internal/docs/guia.md")) { throw "falta la guía" }
+          $menu = "$env:APPDATA/Microsoft/Windows/Start Menu/Programs/Análisis estructural"
+          if (-not (Get-ChildItem $menu -Recurse -Filter *.lnk)) { throw "falta el acceso en el menú de inicio" }
           & "$destino/estructural.exe" ejemplos/armadura_parametrica.py
           $p = Start-Process "$destino/Estructural App.exe" -PassThru -Wait -ArgumentList `
             "--probar", "`"$(Resolve-Path ejemplos/tubo_a_presion.py)`"", "`"$(Resolve-Path capturas)/instalado.png`""
           if ($p.ExitCode -ne 0) { throw "el programa instalado falló (código $($p.ExitCode))" }
+          Start-Process "$destino/unins000.exe" -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          for ($i = 0; (Test-Path "$destino/estructural.exe") -and $i -lt 30; $i++) { Start-Sleep 1 }
+          if (Test-Path "$destino/estructural.exe") { throw "la desinstalación no borró el programa" }
       - uses: actions/upload-artifact@v7
         with:
           name: instalador-windows

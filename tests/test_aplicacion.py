@@ -308,3 +308,14 @@ def test_probar_no_se_queda_esperando_si_falta_el_archivo(ventana, tmp_path):
 
     assert _probar(None, ventana, str(tmp_path / "no.py"), str(tmp_path / "a.png")) == 1
     assert "no existe" in (tmp_path / "a.txt").read_text(encoding="utf-8")
+
+
+def test_la_guia_cabe_y_se_cierra_con_la_ventana(ventana):
+    ventana._guia()
+    g = ventana._ventana_guia
+    pantalla = g.screen().availableSize()
+    assert g.isVisible() and g.height() <= pantalla.height() and g.width() <= pantalla.width()
+    assert g.horizontalScrollBar().maximum() == 0
+    ventana.editor.document().setModified(False)
+    ventana.close()
+    assert not g.isVisible()

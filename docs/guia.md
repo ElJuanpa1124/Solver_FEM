@@ -75,10 +75,10 @@ Para saber si la malla es suficiente, redúcela a la mitad y resuelve otra vez. 
 
 ## Análisis térmico y su efecto en la estructura
 
-1. Da al material `conductividad` y, para un transitorio, `densidad` y `calor_especifico`.
+1. Define el material con todo lo que vas a usar: `conductividad`, `E`, `nu` y `dilatacion`. Para un transitorio agrega `densidad` y `calor_especifico`. Si defines otra vez un material con el mismo nombre, reemplaza al anterior completo.
 2. Agrega temperaturas, convección, flujo o calor generado. Una cara sin nada está aislada.
 3. Usa **Resolver > Temperatura permanente** o **Temperatura transitoria**.
-4. Define `E` y `dilatacion` en el material, y los apoyos.
+4. Define los apoyos.
 5. Usa **Calor > Pasar temperaturas al análisis estructural** y después **Resolver > Análisis estructural**.
 
 Las propiedades pueden depender de la temperatura. Entre puntos se interpola:
@@ -107,7 +107,13 @@ Si el modelo no se ha guardado, los archivos que cree el script quedan en la úl
 
 ## Usar el programa sin ventana
 
-`estructural.exe modelo.py` ejecuta un modelo en una consola. `estructural.exe --validar --detalle` repite la comparación con soluciones conocidas.
+`estructural.exe` ejecuta un modelo en una consola. Está en la carpeta de instalación:
+
+```
+"%LOCALAPPDATA%\Programs\Analisis estructural\estructural.exe" modelo.py
+```
+
+Con `--validar --detalle` en lugar del modelo, repite la comparación con soluciones conocidas.
 
 ## Qué no hace
 
