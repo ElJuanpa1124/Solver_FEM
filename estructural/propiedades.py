@@ -89,6 +89,64 @@ class Serie:
         return float(sum(wi * self((a + b + xi * (b - a)) / 2) for xi, wi in zip(x, w))) / 2
 
 
+class Pelicula:
+    """Coeficiente de convección que depende de la temperatura: una tabla [(temperatura, h), ...] o una función.
+
+    `segun` dice qué temperatura se usa: la de la "superficie", la de la "pelicula" (media entre
+    superficie y fluido) o la "diferencia" entre ambas, sin signo.
+    """
+
+    MODOS = ("superficie", "pelicula", "diferencia")
+
+    def __init__(self, h, segun):
+        if segun not in self.MODOS:
+            raise ErrorModelo('segun debe ser "tiempo", "superficie", "pelicula" o "diferencia"')
+        self.segun = segun
+        self.tabla = None if callable(h) else tabla("h", h)
+        self._f = h if callable(h) else self.tabla
+        if self.tabla:
+            self._comprobar(np.array(self.tabla.y))
+
+    @staticmethod
+    def _comprobar(h):
+        if not np.isfinite(h).all():
+            raise ErrorModelo("h debe ser un número finito")
+        if (h < 0).any():
+            raise ErrorModelo("h no puede ser negativo")
+        return h
+
+    def _valor(self, x):
+        try:
+            h = np.asarray(self._f(x), float)
+            if h.shape not in ((), x.shape):
+                raise ValueError
+        except (TypeError, ValueError):  # la función solo acepta un número a la vez
+            h = np.array([float(self._f(float(v))) for v in x.ravel()]).reshape(x.shape)
+        return self._comprobar(np.broadcast_to(h, x.shape))
+
+    def _argumento(self, T, Ta):
+        return {"superficie": T, "pelicula": (T + Ta) / 2, "diferencia": np.abs(T - Ta)}[self.segun]
+
+    def __call__(self, T, Ta):
+        return self._valor(self._argumento(T, Ta))
+
+    def pendiente(self, T, Ta):
+        """Derivada de h (T - Ta) respecto a T, sin bajar de una parte de h para no perder la sujeción."""
+        x = self._argumento(T, Ta)
+        paso = 1e-4 * (1 + np.abs(x))
+        h = self._valor(x)
+        dh = (self._valor(x + paso) - h) / paso
+        dx = {"superficie": 1.0, "pelicula": 0.5, "diferencia": np.sign(T - Ta)}[self.segun]
+        return np.maximum(h + dh * dx * (T - Ta), np.maximum(0.1 * h, 1e-6 * self.referencia(Ta)))
+
+    def referencia(self, Ta):
+        """Un valor representativo de h, para empezar a iterar."""
+        if self.tabla:
+            return max(self.tabla.y)
+        lejos = np.array([1.0, 10.0, 100.0]) + (0.0 if self.segun == "diferencia" else Ta)
+        return float(self._valor(lejos).max())
+
+
 @dataclass(frozen=True)
 class MaterialSolido:
     """Propiedades de un material. Cada una es un número o una `Tabla` según la temperatura."""

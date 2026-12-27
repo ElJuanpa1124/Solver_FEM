@@ -1,6 +1,6 @@
 # Reporte de validación
 
-El programa compara sus resultados con soluciones exactas, casos publicados (NAFEMS) y ejemplos del libro de Kattan, *MATLAB Guide to Finite Elements*. Son 41 casos y 278 valores, y todos cumplen su tolerancia.
+El programa compara sus resultados con soluciones exactas, casos publicados (NAFEMS) y ejemplos del libro de Kattan, *MATLAB Guide to Finite Elements*. Son 43 casos y 282 valores, y todos cumplen su tolerancia.
 
 Para repetirlo: `estructural.exe --validar --detalle`. El detalle de cada valor está en [reporte_validacion.txt](../reporte_validacion.txt).
 
@@ -61,6 +61,8 @@ La diferencia es la mayor del caso, relativa a la referencia. En los ejemplos de
 | Barra con gradiente: temperatura calculada, E y dilatación según la temperatura | 1 | menos de 0.001 % |
 | Tubo con gradiente radial: esfuerzos térmicos de Timoshenko | 2 | 0.46 % |
 | Placa bimetálica calentada (Timoshenko) | 1 | 0.024 % |
+| Convección natural: h según la diferencia de temperatura | 2 | menos de 0.001 % |
+| Enfriamiento de un cubo pequeño por convección natural | 2 | 0.029 % |
 
 ## Notas
 

@@ -258,3 +258,63 @@ def test_cargas_repetidas_y_entradas_invalidas(m):
             m.material("otro", 1.0, conductividad=malo)
         with pytest.raises(ErrorModelo):
             m.material("otro", 1.0, T_dilatacion=malo)
+
+
+# ---- convección según la temperatura ----------------------------------------------------
+@pytest.mark.parametrize("segun", ["superficie", "pelicula", "diferencia"])
+@pytest.mark.parametrize("tipo", ["tabla", "función de un número"])
+def test_conveccion_segun_la_temperatura(m, segun, tipo):
+    """Barra con flujo q: la temperatura de la superficie cumple q = h(x) (T - Ta)."""
+    cubo(m, hexa=True)
+    q, Ta = 400.0, 30.0
+    pares = [(0.0, 4.0), (40.0, 6.0), (200.0, 14.0)]
+
+    def h(x):
+        return 4 + x / 20 if x < 40 else 6 + (x - 40) / 20  # la misma tabla; no acepta arreglos
+
+    m.flujo_calor(m.caras(z="min"), q)
+    m.conveccion(m.caras(z="max"), pares if tipo == "tabla" else h, Ta, segun=segun)
+    r = m.resolver_termico()
+    T = r.en((0.5, 0.5, 1))
+    x = {"superficie": T, "pelicula": (T + Ta) / 2, "diferencia": T - Ta}[segun]
+    assert h(x) * (T - Ta) == pytest.approx(q, rel=1e-6)
+    assert r.en((0.5, 0.5, 0)) == pytest.approx(T + q / 2, rel=1e-6)
+
+
+@pytest.mark.parametrize("metodo", ["euler", "crank-nicolson"])
+def test_h_constante_da_lo_mismo_por_los_dos_caminos(m, metodo):
+    cubo(m, hexa=True, densidad=1.0, calor_especifico=5.0)
+    casos = []
+    for h, segun in ((3.0, "tiempo"), (3.0, "superficie"), (lambda x: 3.0, "diferencia")):
+        m.quitar_cargas_termicas()
+        m.temperatura(m.caras(x="min"), 100.0)
+        m.conveccion(m.caras(x="max"), h, [(0, 20), (2, 60)], segun=segun)
+        casos.append(m.resolver_transitorio(2.0, 8, 20.0, metodo=metodo))
+    for r in casos[1:]:
+        np.testing.assert_allclose(r.T, casos[0].T, rtol=1e-5)
+        np.testing.assert_allclose(r.calor_nodal, casos[0].calor_nodal, atol=1e-4 * abs(casos[0].calor_nodal).max())
+
+
+def test_conveccion_natural_puede_calentar(m):
+    """Con el fluido más caliente, el calor entra; sin otra carga, el cuerpo llega a su temperatura."""
+    cubo(m, densidad=1.0, calor_especifico=5.0)
+    m.conveccion(m.caras(), [(0, 0), (100, 10)], 120.0, segun="diferencia")
+    T = m.resolver_transitorio(5.0, 20, 20.0).T
+    assert (np.diff(T.mean(1)) > 0).all() and T.max() <= 120.001
+    np.testing.assert_allclose(m.resolver_termico().temperatura(), 120.0, atol=1e-3)
+
+
+def test_errores_de_h_segun_la_temperatura(m):
+    cubo(m)
+    cara = m.caras(z="max")
+    with pytest.raises(ErrorModelo, match="segun"):
+        m.conveccion(cara, 5.0, 20.0, segun="espacio")
+    with pytest.raises(ErrorModelo, match="negativo"):
+        m.conveccion(cara, [(0, 5), (10, -1)], 20.0, segun="superficie")
+    m.conveccion(cara, lambda x: -1.0, 20.0, segun="superficie")
+    with pytest.raises(ErrorModelo, match="negativo"):
+        m.resolver_termico()
+    m.quitar_cargas_termicas()
+    m.conveccion(cara, 0.0, 20.0, segun="diferencia")
+    with pytest.raises(ErrorModelo, match="indeterminada"):
+        m.resolver_termico()

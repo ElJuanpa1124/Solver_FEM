@@ -87,6 +87,12 @@ Las propiedades pueden depender de la temperatura. Entre puntos se interpola:
 m.material("acero", E=[(20, 200e3), (400, 170e3), (600, 100e3)], nu=0.3, dilatacion=12e-6)
 ```
 
+El coeficiente de convección puede cambiar con el tiempo o con la temperatura. En la convección natural depende de la diferencia entre la superficie y el fluido:
+
+```python
+m.conveccion(m.caras(z="max"), [(0, 0), (20, 6), (100, 9)], 20, segun="diferencia")
+```
+
 La malla térmica y la estructural pueden ser distintas. Mira `disco de freno` en **Archivo > Ejemplos**.
 
 ## Barras y vigas
@@ -119,7 +125,7 @@ Con `--validar --detalle` en lugar del modelo, repite la comparación con soluci
 
 - Solo análisis estático lineal: sin plasticidad, grandes desplazamientos, pandeo ni vibraciones.
 - Sin contacto con separación o fricción.
-- Sin radiación, y el coeficiente de convección no puede depender de la temperatura.
+- Sin radiación.
 - Si la conductividad cambia muchísimo en pocos grados, el cálculo se detiene con un error.
 
 Comprueba siempre las reacciones y el orden de magnitud con un cálculo a mano antes de usar un resultado.

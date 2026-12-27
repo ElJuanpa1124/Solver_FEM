@@ -146,8 +146,10 @@ SOLIDO = [
             nota=_tiempo),
     Comando(
         "Calor", "Convección", "conveccion",
-        (C("Caras", "caras"), C("Coeficiente h", "expresion", "10"), C("Temperatura del fluido", "expresion", "20")),
-        nota=_tiempo,
+        (C("Caras", "caras"), C("Coeficiente h", "expresion", "10"), C("Temperatura del fluido", "expresion", "20"),
+         C("h cambia con", "opcion", '"tiempo"', "segun", ('"tiempo"', '"superficie"', '"pelicula"', '"diferencia"'))),
+        nota=_tiempo + ' Con "superficie", "pelicula" (media con el fluido) o "diferencia" (entre las dos), la tabla '
+        "de h va por temperatura.",
     ),
     Comando("Calor", "Flujo por área", "flujo_calor", (C("Caras", "caras"), C("Flujo", "expresion", "1000")),
             nota="Positivo entra al sólido. " + _tiempo),

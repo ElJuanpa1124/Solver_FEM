@@ -171,6 +171,70 @@ def superficie(malla, caras):
     return _suma(n, piezas), f, float(f.sum())
 
 
+class _Superficie:
+    """Convección cuyo coeficiente depende de la temperatura, sobre unas caras de la malla."""
+
+    def __init__(self, malla, caras, h, ambiente):
+        self.h, self.ambiente, self.n = h, ambiente, len(malla.nodos)
+        self.lotes = []  # (conectividad, N, área de cada punto de integración)
+        for tipo, con in caras:
+            forma, X = FORMAS[tipo], malla.nodos[con]
+            dA = []
+            for p, w in zip(*forma.integracion):
+                t = np.einsum("eni,nj->eij", X, forma.dN(p)[0])
+                dA.append(np.linalg.norm(np.cross(t[..., 0], t[..., 1]), axis=1) * w)
+            self.lotes.append((con, forma.N(forma.integracion[0]), np.stack(dA, 1)))
+
+    def calor(self, T, Ta):
+        """Calor que sale por cada nodo."""
+        q = np.zeros(self.n)
+        for con, N, dA in self.lotes:
+            Ts = T[con] @ N.T
+            np.add.at(q, con, (self.h(Ts, Ta) * (Ts - Ta) * dA) @ N)
+        return q
+
+    def matriz(self, T, Ta):
+        return self._matriz(lambda Ts: self.h.pendiente(Ts, Ta), T)
+
+    def matriz_inicial(self, Ta):
+        h = self.h.referencia(Ta)
+        return self._matriz(lambda Ts: np.full_like(Ts, h), np.zeros(self.n))
+
+    def _matriz(self, coeficiente, T):
+        piezas = []
+        for con, N, dA in self.lotes:
+            NN = (N[:, :, None] * N[:, None, :]).reshape(len(N), -1)
+            nn = con.shape[1]
+            piezas.append((con, ((coeficiente(T[con] @ N.T) * dA) @ NN).reshape(-1, nn, nn)))
+        return _suma(self.n, piezas)
+
+
+class _Peliculas:
+    """Todas las convecciones según la temperatura, con el fluido a la temperatura de un paso."""
+
+    def __init__(self, pr, a=None, b=None):
+        self.pares = [(s, s.ambiente() if b is None else s.ambiente.media(a, b)) for s in pr.peliculas]
+
+    def calor(self, T):
+        return sum(s.calor(T, Ta) for s, Ta in self.pares) if self.pares else 0.0
+
+    def matriz(self, T):
+        return self._suma(s.matriz(T, Ta) for s, Ta in self.pares)
+
+    def matriz_inicial(self):
+        return self._suma(s.matriz_inicial(Ta) for s, Ta in self.pares)
+
+    def carga_inicial(self, n):
+        """Calor que entra con el cuerpo a cero grados y el coeficiente de referencia."""
+        return sum((s.matriz_inicial(Ta) @ np.full(n, Ta) for s, Ta in self.pares), np.zeros(n))
+
+    def _suma(self, matrices):
+        total = None
+        for M in matrices:
+            total = M if total is None else total + M
+        return total
+
+
 class Problema:
     """Reúne las cargas térmicas ya llevadas a la malla.
 
@@ -181,14 +245,19 @@ class Problema:
         self.malla, self.materiales = malla, materiales
         self.fijas = []  # (nodos, T)
         self.convecciones = []  # (matriz, vector, h, T ambiente)
+        self.peliculas = []  # _Superficie: convección según la temperatura
         self.flujos = []  # (vector unitario, valor)
         for b in malla.bloques:
             if materiales[b.cuerpo].conductividad is None:
                 raise ErrorModelo("falta la conductividad de un material")
 
     @property
+    def ambientes(self):
+        return [Ta for _, _, _, Ta in self.convecciones] + [s.ambiente for s in self.peliculas]
+
+    @property
     def lineal(self):
-        return all(
+        return not self.peliculas and all(
             m.conductividad.constante and (m.calor_especifico is None or m.calor_especifico.constante)
             for m in self.materiales.values()
         )
@@ -309,18 +378,28 @@ def _comprobar_sujecion(malla, fijo, H):
 
 def permanente(pr: Problema):
     fijo, valor, H, f, _ = pr.en()
-    _comprobar_sujecion(pr.malla, fijo, H)
+    pel = _Peliculas(pr)
+    if pr.peliculas:
+        f0, H0 = f + pel.carga_inicial(len(f)), H + pel.matriz_inicial()
+    else:
+        f0, H0 = f, H
+    _comprobar_sujecion(pr.malla, fijo, H0)
     n = len(pr.malla.nodos)
     # Empieza en la media de las temperaturas conocidas.
-    conocidas = [*valor[fijo], *(Ta() for _, _, _, Ta in pr.convecciones)]
+    conocidas = [*valor[fijo], *(Ta() for Ta in pr.ambientes)]
     T = np.full(n, np.mean(conocidas))
 
     red = _Red(pr.malla, pr.materiales)
-    T = _Lineal(red.conduccion(T) + H, fijo)(f, valor, T)
+    T = _Lineal(red.conduccion(T) + H0, fijo)(f0, valor, T)
     if not pr.lineal:
-        consejo = "la conductividad cambia muy de golpe con la temperatura: suaviza su tabla o usa una malla más fina"
-        T, _ = _newton(lambda T: red.calor(T) + H @ T - f, lambda T: red.conduccion(T) + H, T, fijo, consejo)
-    r = np.where(fijo, red.calor(T) + H @ T - f, 0.0)
+        consejo = "alguna cambia muy de golpe con la temperatura: suaviza su tabla o usa una malla más fina"
+
+        def tangente(T):
+            K = red.conduccion(T) + H
+            return K + pel.matriz(T) if pr.peliculas else K
+
+        T, _ = _newton(lambda T: red.calor(T) + H @ T + pel.calor(T) - f, tangente, T, fijo, consejo)
+    r = np.where(fijo, red.calor(T) + H @ T + pel.calor(T) - f, 0.0)
     return ResultadosTermicos(pr, np.array([0.0]), T[None], r[None], False)
 
 
@@ -349,7 +428,8 @@ def transitorio(pr: Problema, inicial, duracion, pasos, metodo="euler", guardar=
     for i in range(1, pasos + 1):
         fijo, valor, H, f, nueva = pr.en(tiempos[i - 1], tiempos[i])
         T0 = T
-        carga = f - (1 - th) * (red.calor(T0) + H @ T0) if th < 1 else f
+        pel = _Peliculas(pr, tiempos[i - 1], tiempos[i])
+        carga = f - (1 - th) * (red.calor(T0) + H @ T0 + pel.calor(T0)) if th < 1 else f
         if nueva != clave:  # la matriz anterior solo sirve si no cambia h
             sistema, clave = None, nueva
 
@@ -357,11 +437,16 @@ def transitorio(pr: Problema, inicial, duracion, pasos, metodo="euler", guardar=
             sistema = sistema or _Lineal(C / dt + th * (K + H), fijo)
             T = sistema(C @ T0 / dt + carga, valor, T0)
         else:
+
+            def tangente(T, H=H, pel=pel):
+                K = red.conduccion(T) + H
+                return red.capacidad(T) / dt + th * (K + pel.matriz(T) if pel.pares else K)
+
             T, sistema = _newton(
-                lambda T, T0=T0, H=H, carga=carga: (
-                    red.almacenado(T0, T) / dt + th * (red.calor(T) + H @ T) - carga
+                lambda T, T0=T0, H=H, carga=carga, pel=pel: (
+                    red.almacenado(T0, T) / dt + th * (red.calor(T) + H @ T + pel.calor(T)) - carga
                 ),
-                lambda T, H=H: red.capacidad(T) / dt + th * (red.conduccion(T) + H),
+                tangente,
                 np.where(fijo, valor, T0),
                 fijo,
                 consejo,
@@ -372,7 +457,7 @@ def transitorio(pr: Problema, inicial, duracion, pasos, metodo="euler", guardar=
             pico = float(T.max()), float(tiempos[i])
         if i % guardar == 0 or i == pasos:
             # Calor medio del paso que entra por los nodos de temperatura fija.
-            r = red.almacenado(T0, T) / dt + th * (red.calor(T) + H @ T) - carga
+            r = red.almacenado(T0, T) / dt + th * (red.calor(T) + H @ T + pel.calor(T)) - carga
             guardados[i] = (T.copy(), np.where(fijo, r, 0.0))
     orden = sorted(guardados)
     r = ResultadosTermicos(
@@ -412,7 +497,7 @@ class _Limites:
         for _, q in self.pr.flujos:
             v = q.media(a, b)
             self.entra, self.sale = self.entra or v > 0, self.sale or v < 0
-        for v in [s(b) for _, s in self.pr.fijas] + [s.media(a, b) for *_, s in self.pr.convecciones]:
+        for v in [s(b) for _, s in self.pr.fijas] + [s.media(a, b) for s in self.pr.ambientes]:
             self.bajo, self.alto = min(self.bajo, v), max(self.alto, v)
         exceso = max(0.0 if self.entra else T.max() - self.alto, 0.0 if self.sale else self.bajo - T.min())
         self.fuera = max(self.fuera, float(exceso))
