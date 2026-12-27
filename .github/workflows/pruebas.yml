@@ -1,7 +1,5 @@
-name: Pruebas y ejecutable
-on:
-  push:
-  workflow_dispatch:
+name: Diagnóstico OpenGL
+on: push
 permissions:
   contents: read
 jobs:
@@ -12,60 +10,16 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - run: pip install -e ".[desarrollo]"
-      # El servidor no tiene tarjeta gráfica: Qt usa su OpenGL por software.
-      - run: pytest -q
-        env:
-          QT_OPENGL: software
-      - run: pyinstaller --noconfirm empaquetado/estructural.spec
-      - name: Probar el programa
-        shell: pwsh
+      - run: pip install -q pyside6-essentials pyvista pyvistaqt
+      - shell: bash
         run: |
-          $ErrorActionPreference = "Stop"
-          $PSNativeCommandUseErrorActionPreference = $true
-          # Como en una computadora sin Python y en una carpeta con acentos y espacios.
-          $carpeta = "$env:RUNNER_TEMP/Análisis de prueba"
-          Copy-Item -Recurse dist/Estructural $carpeta
-          New-Item -ItemType Directory capturas | Out-Null
-          $capturas = Resolve-Path capturas
-          $modelos = Get-ChildItem ejemplos/*.py | ForEach-Object { $_.FullName }
-          $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
-          Get-ChildItem env:PYTHON*, env:pythonLocation -ErrorAction SilentlyContinue | Remove-Item
-          Set-Location $carpeta
-          ./estructural.exe --validar
-          $modelos | ForEach-Object { ./estructural.exe $_ }
-          foreach ($m in $modelos) {
-            $imagen = "$capturas/$([IO.Path]::GetFileNameWithoutExtension($m)).png"
-            $p = Start-Process "./Estructural App.exe" -ArgumentList "--probar", "`"$m`"", "`"$imagen`"" -PassThru -Wait
-            if ($p.ExitCode -ne 0) {
-              Get-Content ([IO.Path]::ChangeExtension($imagen, "txt")) -ErrorAction SilentlyContinue
-              throw "la ventana falló con $m (código $($p.ExitCode))"
-            }
-          }
-      - name: Armar y probar el instalador
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $PSNativeCommandUseErrorActionPreference = $true
-          $iscc = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          $version = python -c "import estructural; print(estructural.__version__)"
-          & $iscc /Qp "/DVersion=$version" empaquetado/instalador.iss
-          $destino = "$env:RUNNER_TEMP/instalado"
-          $p = Start-Process dist/instalar-analisis-estructural.exe -PassThru -Wait -ArgumentList `
-            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$destino`""
-          if ($p.ExitCode -ne 0) { throw "el instalador falló (código $($p.ExitCode))" }
-          & "$destino/estructural.exe" ejemplos/armadura_parametrica.py
-          $p = Start-Process "$destino/Estructural App.exe" -PassThru -Wait -ArgumentList `
-            "--probar", "`"$(Resolve-Path ejemplos/tubo_a_presion.py)`"", "`"$(Resolve-Path capturas)/instalado.png`""
-          if ($p.ExitCode -ne 0) { throw "el programa instalado falló (código $($p.ExitCode))" }
-      - uses: actions/upload-artifact@v7
-        with:
-          name: instalador-windows
-          path: dist/instalar-analisis-estructural.exe
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: capturas
-          path: capturas
+          sp=$(python -c "import site;print(site.getsitepackages()[-1])")
+          find "$sp" -iname "*opengl*.dll" -o -iname "*mesa*" -o -iname "*gallium*" -o -iname "libglapi*" | head -20
+          ls "/c/Program Files (x86)/Inno Setup 6" | head -5 || true
+          for m in "" desktop software; do echo "== QT_OPENGL=$m"; QT_OPENGL=$m python -X faulthandler diag.py contexto || true; done
+          for m in "" software; do echo "== vista $m"; QT_OPENGL=$m python -X faulthandler diag.py vista 2>&1 | tail -15 || true; done
+          sw=$(find "$sp" -iname "opengl32sw.dll" | head -1)
+          if [ -n "$sw" ]; then
+            cp "$sw" "$(dirname "$(python -c 'import sys;print(sys.executable)')")/opengl32.dll"
+            echo "== copiada"; python diag.py contexto || true; python -X faulthandler diag.py vista 2>&1 | tail -15 || true
+          fi
