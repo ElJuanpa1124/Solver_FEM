@@ -47,13 +47,30 @@ jobs:
               throw "la ventana falló con $m (código $($p.ExitCode))"
             }
           }
+      - name: Armar y probar el instalador
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $iscc = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $version = python -c "import estructural; print(estructural.__version__)"
+          & $iscc /Qp "/DVersion=$version" empaquetado/instalador.iss
+          $destino = "$env:RUNNER_TEMP/instalado"
+          $p = Start-Process dist/instalar-analisis-estructural.exe -PassThru -Wait -ArgumentList `
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$destino`""
+          if ($p.ExitCode -ne 0) { throw "el instalador falló (código $($p.ExitCode))" }
+          & "$destino/estructural.exe" ejemplos/armadura_parametrica.py
+          $p = Start-Process "$destino/Estructural App.exe" -PassThru -Wait -ArgumentList `
+            "--probar", "`"$(Resolve-Path ejemplos/tubo_a_presion.py)`"", "`"$(Resolve-Path capturas)/instalado.png`""
+          if ($p.ExitCode -ne 0) { throw "el programa instalado falló (código $($p.ExitCode))" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: instalador-windows
+          path: dist/instalar-analisis-estructural.exe
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: capturas
           path: capturas
-      - uses: actions/upload-artifact@v7
-        with:
-          name: estructural-windows
-          path: dist/Estructural
-          if-no-files-found: error

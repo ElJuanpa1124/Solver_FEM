@@ -11,7 +11,7 @@ import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QElapsedTimer, QEventLoop, QProcess, QProcessEnvironment, QSettings, QStandardPaths, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence, QOffscreenSurface, QOpenGLContext, QSurfaceFormat
+from PySide6.QtGui import QAction, QKeySequence, QOffscreenSurface, QOpenGLContext, QSurfaceFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QTextBrowser,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -75,9 +76,12 @@ def _escribir_archivo(ruta, texto):
         aparte.unlink(missing_ok=True)
 
 
+def _recursos():
+    return Path(getattr(sys, "_MEIPASS", Path(__file__).parents[2]))
+
+
 def ejemplos():
-    base = Path(getattr(sys, "_MEIPASS", Path(__file__).parents[2]))
-    return sorted((base / "ejemplos").glob("*.py"))
+    return sorted((_recursos() / "ejemplos").glob("*.py"))
 
 
 class Ventana(QMainWindow):
@@ -111,7 +115,8 @@ class Ventana(QMainWindow):
         self.editor.textChanged.connect(self._cambio_texto)
         self.editor.modificationChanged.connect(self._titulo)
         self.nuevo("solido")
-        self.resize(1500, 900)
+        pantalla = QApplication.primaryScreen().availableSize()
+        self.resize(min(1500, pantalla.width()), min(900, pantalla.height() - 30))
 
     # ---- armado de la ventana --------------------------------------------------------
     def _armar_parametros(self):
@@ -157,13 +162,21 @@ class Ventana(QMainWindow):
         self._de_deformada = [self.deformar, self.escala]
         self._de_tiempo = [self.instante, self.tiempo, self.rango_fijo]
         self.barra = QWidget()
-        h = QHBoxLayout(self.barra)
-        h.setContentsMargins(6, 4, 6, 4)
+        filas = QVBoxLayout(self.barra)
+        filas.setContentsMargins(6, 4, 6, 4)
+        # Dos renglones que se pueden recortar, para que la ventana quepa en una pantalla pequeña.
+        filas.setSizeConstraint(QVBoxLayout.SetNoConstraint)
+        h, h2 = QHBoxLayout(), QHBoxLayout()
+        filas.addLayout(h)
+        filas.addLayout(h2)
         h.addWidget(self.aviso)
         h.addWidget(QLabel("Ver"))
-        for w in (self.que, *self._de_geometria, *self._de_resultado, *self._de_deformada, *self._de_tiempo):
+        for w in (self.que, *self._de_geometria, self.campo):
             h.addWidget(w)
+        for w in (*self._de_resultado[1:], *self._de_deformada, *self._de_tiempo):
+            h2.addWidget(w)
         h.addStretch(1)
+        h2.addStretch(1)
         self.que.currentIndexChanged.connect(self._ver)
         self.campo.currentIndexChanged.connect(self._pintar)
         self.corte.currentIndexChanged.connect(self._pintar)
@@ -191,8 +204,8 @@ class Ventana(QMainWindow):
         lado.addTab(self.arbol, "Modelo")
         lado.addTab(self.tabla, "Parámetros")
         for nombre, w, area, ancho in (
-            ("Modelado", lado, Qt.LeftDockWidgetArea, 300),
-            ("Script", self.editor, Qt.RightDockWidgetArea, 380),
+            ("Modelado", lado, Qt.LeftDockWidgetArea, 260),
+            ("Script", self.editor, Qt.RightDockWidgetArea, 260),
             ("Mensajes", self.mensajes, Qt.BottomDockWidgetArea, 0),
         ):
             d = QDockWidget(nombre)
@@ -200,6 +213,8 @@ class Ventana(QMainWindow):
             d.setWidget(w)
             self.addDockWidget(area, d)
             w.setMinimumWidth(ancho)
+        paneles = [self.findChild(QDockWidget, n) for n in ("Modelado", "Script")]
+        QTimer.singleShot(0, lambda: self.resizeDocks(paneles, [310, min(430, self.width() // 3)], Qt.Horizontal))
         self.mensajes.setMinimumHeight(60)
         self.estado = QLabel()
         self.estado.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -252,6 +267,7 @@ class Ventana(QMainWindow):
         for d in self.findChildren(QDockWidget):
             m.addAction(d.toggleViewAction())
         m = self.menuBar().addMenu("A&yuda")
+        accion(m, "Guía de uso", "F1", self._guia)
         accion(m, "Acerca de", None, self._acerca)
 
     def fallo(self, *e):
@@ -357,6 +373,19 @@ class Ventana(QMainWindow):
         ruta = self._pedir_ruta("Guardar imagen", str(self._carpeta() / "vista.png"), "Imagen (*.png)", ".png")
         if ruta:
             self.vista.screenshot(str(ruta), scale=2)
+
+    def _guia(self):
+        carpeta = _recursos() / "docs"
+        if not (carpeta / "guia.md").is_file():
+            self.estado.setText("La guía está en la carpeta docs del repositorio")
+            return
+        g = self._ventana_guia = QTextBrowser()
+        g.setWindowTitle("Guía de uso")
+        g.setSearchPaths([str(carpeta)])
+        g.document().setMarkdown((carpeta / "guia.md").read_text(encoding="utf-8"))
+        g.resize(900, 800)
+        g.moveCursor(QTextCursor.Start)
+        g.show()
 
     def _acerca(self):
         QMessageBox.about(
