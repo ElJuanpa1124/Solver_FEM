@@ -138,7 +138,8 @@ class ModeloSolido:
         gmsh.model.add(self._nombre)
         self.cuerpos: list[Cuerpo] = []
         self.materiales: dict[str, solidos.MaterialSolido] = {}
-        self._asignados: list[tuple[Cuerpo, str]] = []
+        self._material_de: dict[int, str] = {}  # por volumen
+        self._descendientes: dict[int, list[int]] = {}
         self._apoyos, self._cargas = [], []
         self._gravedad = np.zeros(3)
         self._limpiar_malla_opciones()
@@ -302,45 +303,114 @@ class ModeloSolido:
         return [(3, i) for i in sorted(set().union(*(c.ids for c in cuerpos)))]
 
     def _booleana(self, op, objetos, herramientas, **opciones):
-        """Aplica la operación y actualiza las referencias de todos los cuerpos."""
+        """Aplica la operación, conserva las caras pegadas y actualiza las referencias."""
         self._activar()
         entrada = objetos + herramientas
+        pares = self._pares()
         try:
-            salida, mapa = op(objetos, herramientas, **opciones)
+            _, mapa = op(objetos, herramientas, **opciones)
         except Exception as e:
             raise ErrorModelo(f"falló la operación geométrica: {e}") from None
-        gmsh.model.occ.synchronize()
-        self._malla = None
-        if op == gmsh.model.occ.fuse:  # Gmsh no siempre llena el mapa de esta operación
-            mapa = [salida] * len(entrada)
-        nuevo = {t: [x for d, x in m if d == 3] for (dim, t), m in zip(entrada, mapa) if dim == 3}
-        for c in self.cuerpos:
-            c.ids = set().union(*([i] if i not in nuevo else nuevo[i] for i in c.ids), set())
-        if set().union(*(c.ids for c in self.cuerpos)) != {t for _, t in gmsh.model.getEntities(3)}:
-            raise ErrorModelo("Gmsh devolvió un resultado incompleto en la operación geométrica")
+        self._reemplazar({t: [x for d, x in m if d == 3] for (d3, t), m in zip(entrada, mapa) if d3 == 3})
+        self._volver_a_pegar(pares)
         return mapa
 
+    def _reemplazar(self, nuevos):
+        """Cambia volúmenes por los que resultaron de ellos, en cuerpos y materiales."""
+        gmsh.model.occ.synchronize()
+        self._malla = None
+        for c in self.cuerpos:
+            c.ids = set().union(*(nuevos.get(i, [i]) for i in c.ids), set())
+        self._material_de = {i: m for v, m in self._material_de.items() for i in nuevos.get(v, [v])}
+        self._descendientes = nuevos
+        if set().union(*(c.ids for c in self.cuerpos), set()) != {t for _, t in gmsh.model.getEntities(3)}:
+            raise ErrorModelo("Gmsh devolvió un resultado incompleto en la operación geométrica")
+
+    def _pares(self):
+        """Parejas de volúmenes que comparten alguna cara."""
+        return {frozenset(p) for p in self._interiores(set().union(*(c.ids for c in self.cuerpos), set())).values()}
+
+    def _volver_a_pegar(self, pares, juntar=()):
+        """Repone las uniones que la última operación deshizo, y pega los volúmenes de `juntar`.
+
+        Una operación solo conoce los cuerpos que recibe. Si cambia una cara pegada, el
+        vecino se queda con la anterior y la unión se pierde.
+        """
+        nuevos = self._descendientes
+        actuales = [[nuevos.get(i, [i]) for i in p] for p in pares]
+        permitidos = {frozenset((i, j)) for a, b in actuales for i in a for j in b}
+        for grupo in (*nuevos.values(), juntar):
+            permitidos |= {frozenset(p) for p in itertools.combinations(grupo, 2)}
+        # Todo lo que está pegado, directa o indirectamente, a un volumen que cambió.
+        grupo = {i for v in nuevos.values() for i in v} | set(juntar)
+        crece = True
+        while crece:
+            crece = [p for p in permitidos if len(p & grupo) == 1]
+            grupo |= set().union(*crece)
+        if len(grupo) > 1 and any(p <= grupo for p in permitidos):
+            dt = [(3, i) for i in sorted(grupo)]
+            antes = sum(gmsh.model.occ.getMass(*x) for x in dt)
+            _, mapa = gmsh.model.occ.fragment(dt[:1], dt[1:])
+            cambio = {t: [x for d, x in m if d == 3] for (_, t), m in zip(dt, mapa)}
+            self._reemplazar(cambio)
+            despues = sum(gmsh.model.occ.getMass(3, i) for i in set().union(*cambio.values()))
+            if despues < antes * (1 - 1e-6):
+                raise ErrorModelo("dos cuerpos se traslapan; réstalos o ajusta sus medidas antes de unir sus caras")
+            permitidos = {
+                frozenset((i, j)) for a, b in map(tuple, permitidos) for i in cambio.get(a, [a]) for j in cambio.get(b, [b])
+            }  # fmt: skip
+        if self._pares() - permitidos:
+            raise ErrorModelo(
+                "la operación pegaría dos cuerpos que se tocan y estaban sueltos. Pégalos todos en una "
+                "sola llamada a unir_caras, o haz la operación antes de unir caras"
+            )
+
     def unir(self, *cuerpos):
-        """Funde varios cuerpos en uno solo, sin frontera entre ellos."""
+        """Funde varios cuerpos en uno solo, sin frontera entre ellos y con el material del primero."""
         cs = self._lista(cuerpos)
         if len(cs) < 2:
             raise ErrorModelo("unir necesita al menos dos cuerpos")
-        dt = self._dt(cs)
-        self._booleana(gmsh.model.occ.fuse, dt[:1], dt[1:])
-        for c in cs[1:]:
-            c.ids = set()
+        dt = [(3, i) for c in cs for i in sorted(c.ids)]
+        dt = list(dict.fromkeys(dt))
+        usados, primero = {i for _, i in dt}, set(cs[0].ids)
+        # El resultado queda en el primer cuerpo y en los que lo contenían completo.
+        contienen = [c for c in self.cuerpos if c.ids >= primero]
+        self._activar()
+        pares = self._pares()
+        try:
+            salida, _ = gmsh.model.occ.fuse(dt[:1], dt[1:])
+        except Exception as e:
+            raise ErrorModelo(f"falló la operación geométrica: {e}") from None
+        for c in self.cuerpos:
+            c.ids -= usados
+        nuevos = [t for d, t in salida if d == 3]
+        cs[0].ids |= set(nuevos)
+        for c in contienen:
+            c.ids |= set(nuevos)
+        material = next((self._material_de[i] for i in sorted(primero) if i in self._material_de), None)
+        for i in usados:
+            self._material_de.pop(i, None)
+        self._reemplazar({})
+        if material:
+            self._material_de.update(dict.fromkeys(nuevos, material))
+        self._descendientes = dict.fromkeys(usados, nuevos)
+        self._volver_a_pegar({p for p in pares if not p <= usados})
         return cs[0]
 
     def restar(self, cuerpo, *herramientas, conservar=False):
         """Quita de `cuerpo` el volumen de las herramientas, que desaparecen salvo `conservar`."""
         (c,), hs = self._lista([cuerpo]), self._lista(herramientas)
-        self._booleana(gmsh.model.occ.cut, self._dt([c]), self._dt(hs), removeTool=not conservar)
-        if not conservar:
-            for h in hs:
-                h.ids = set()
+        self._activar()
+        # Se resta una copia: la herramienta conservada quedaría pegada al hueco sin pedirlo.
+        dt = [self._copia(i) for _, i in self._dt(hs)] if conservar else self._dt(hs)
+        self._booleana(gmsh.model.occ.cut, self._dt([c]), dt)
         if not c.ids:
             raise ErrorModelo("la resta no dejó nada del cuerpo")
         return c
+
+    @staticmethod
+    def _copia(i):
+        return gmsh.model.occ.copy([(3, i)])[0]
 
     def intersecar(self, cuerpo, *otros):
         """Deja en `cuerpo` solo el volumen que comparte con los otros."""
@@ -367,21 +437,30 @@ class ModeloSolido:
         eje = np.cross([0, 0, 1], n)
         if np.linalg.norm(eje) > 1e-12:
             o.rotate([(2, plano)], *p, *eje, math.atan2(np.linalg.norm(eje), n[2]))
-        antes = len(c.ids)
-        mapa = self._booleana(o.fragment, self._dt([c]), [(2, plano)])
-        caras = {i for t in c.ids for i in gmsh.model.getAdjacencies(3, t)[1]}
-        sobran = [(d, t) for d, t in mapa[-1] if d == 2 and t not in caras]
-        o.remove(sobran, recursive=True)
+        antes, volumen = len(c.ids), c.volumen
+        if not unidos and any(p & c.ids for p in self._pares()):
+            o.remove([(2, plano)], recursive=True)
+            raise ErrorModelo("para partir con unidos=False, hazlo antes de unir sus caras con otro cuerpo")
+        limpiar = self._cortar(c, plano)
+        o.remove(limpiar, recursive=True)
         o.synchronize()
         if len(c.ids) == antes:
             raise ErrorModelo("el plano no corta al cuerpo")
+        if not math.isclose(c.volumen, volumen, rel_tol=1e-6):
+            raise ErrorModelo("el corte cambió el volumen del cuerpo")
         if not unidos:
-            sueltos = [o.copy([x])[0][1] for x in self._dt([c])]  # juntos conservarían la cara común
+            # De uno en uno: copiados juntos conservarían la cara común.
+            sueltos = {i: [self._copia(i)[1]] for i in c.ids}
             o.remove(self._dt([c]), recursive=True)
-            o.synchronize()
-            c.ids = set(sueltos)
+            self._reemplazar(sueltos)
         orden = sorted(c.ids, key=lambda i: float(np.array(o.getCenterOfMass(3, i)) @ n))
         return [self._parte(c, i) for i in orden]
+
+    def _cortar(self, c, plano):
+        """Corta y devuelve los pedazos del plano que quedaron fuera del cuerpo."""
+        self._booleana(gmsh.model.occ.fragment, self._dt([c]), [(2, plano)])
+        usadas = {int(f) for _, i in gmsh.model.getEntities(3) for f in gmsh.model.getAdjacencies(3, i)[1]}
+        return [(2, f) for _, f in gmsh.model.getEntities(2) if f not in usadas]
 
     def _parte(self, cuerpo, i):
         parte = Cuerpo(self, [i], f"{cuerpo.nombre}.{len(self.cuerpos) + 1}")
@@ -398,11 +477,9 @@ class ModeloSolido:
         dt = self._dt(cs)
         if len(dt) < 2:
             raise ErrorModelo("unir_caras necesita al menos dos cuerpos")
-        antes = sum(gmsh.model.occ.getMass(*x) for x in dt)
-        self._booleana(gmsh.model.occ.fragment, dt[:1], dt[1:])
-        despues = sum(gmsh.model.occ.getMass(*x) for x in self._dt(cs))
-        if despues < antes * (1 - 1e-6):
-            raise ErrorModelo("los cuerpos se traslapan; réstalos o ajusta sus medidas antes de unir sus caras")
+        self._activar()
+        self._descendientes = {}
+        self._volver_a_pegar(self._pares(), {i for _, i in dt})
         unidas = self._interiores(set().union(*(c.ids for c in cs)))
         grupos = {i: {i} for _, i in self._dt(cs)}
         for a, b in unidas.values():
@@ -454,15 +531,15 @@ class ModeloSolido:
             raise ErrorModelo(f"no se pudo modificar la arista; prueba con una medida menor ({e})") from None
         gmsh.model.occ.synchronize()
         nuevos = {t for d, t in r if d == 3}
-        for k in self.cuerpos:
-            if k.ids & viejo:
-                k.ids = (k.ids - viejo) | nuevos
-        self._malla = None
+        self._reemplazar({i: sorted(nuevos) for i in viejo})
         return c
 
     def _transformar(self, cuerpos, op):
         cs = self._lista(cuerpos)
         self._activar()
+        ids = {i for _, i in self._dt(cs)}
+        if any(len(p & ids) == 1 for p in self._pares()):
+            raise ErrorModelo("el cuerpo está pegado a otro; muévelos juntos")
         op(self._dt(cs))
         gmsh.model.occ.synchronize()
         self._malla = None
@@ -483,10 +560,13 @@ class ModeloSolido:
         """Copia independiente del cuerpo, desplazada por `vector`, con su mismo material."""
         (c,), v = self._lista([cuerpo]), _vector(vector)
         self._activar()
-        dt = gmsh.model.occ.copy(self._dt([c]))
+        original = self._dt([c])
+        dt = gmsh.model.occ.copy(original)
         gmsh.model.occ.translate(dt, *v)
         nueva = self._registrar([t for _, t in dt], "copia")
-        self._asignados += [(nueva, m) for k, m in self._asignados if k is c]
+        for (_, i), (_, j) in zip(original, dt):
+            if i in self._material_de:
+                self._material_de[j] = self._material_de[i]
         return nueva
 
     def eliminar(self, *cuerpos):
@@ -495,10 +575,9 @@ class ModeloSolido:
         dt = self._dt(cs)
         gmsh.model.occ.remove(dt, recursive=True)
         gmsh.model.occ.synchronize()
-        quitados = {i for _, i in dt}
-        for c in self.cuerpos:
-            c.ids -= quitados
-        self._malla = None
+        for _, i in dt:
+            self._material_de.pop(i, None)
+        self._reemplazar({i: [] for _, i in dt})
 
     # ---- selecciones -----------------------------------------------------------
     def caras(self, cuerpo=None, interiores=False, **filtros):
@@ -510,6 +589,7 @@ class ModeloSolido:
         radio: cara cilíndrica o esférica de ese radio.
         cerca: (punto, distancia), con el centro de la cara a esa distancia o menos.
         dentro: ((xmin, ymin, zmin), (xmax, ymax, zmax)), la cara cabe en esa caja.
+        "min" y "max" también cuentan las caras unidas a otro cuerpo.
         Las caras entre dos cuerpos unidos solo aparecen con `interiores=True`.
         """
         return self._seleccion(2, cuerpo, interiores, filtros)
@@ -545,21 +625,36 @@ class ModeloSolido:
             return set()
         dt = self._dt(cs)
         ids = {t for d, t in gmsh.model.getBoundary(dt, combined=False, oriented=False) if d == 2}
-        if not interiores:
-            ids -= self._interiores(set().union(*(c.ids for c in self.cuerpos))).keys()
         for d in range(2, dim, -1):
             ids = {t for i in ids for _, t in gmsh.model.getBoundary([(d, i)], False, False)}
         cajas = np.array([gmsh.model.occ.getBoundingBox(*x) for x in dt])
-        tol = 1e-5 * np.linalg.norm(cajas[:, 3:].max(0) - cajas[:, :3].min(0))
-        cajas = {i: self._caja(dim, i) for i in ids}
+        tol = 1e-6 * np.linalg.norm(cajas[:, 3:].max(0) - cajas[:, :3].min(0))
+        puntos = {i: self._muestra(dim, i) for i in ids}
         for k, eje in enumerate("xyz"):
-            if isinstance(filtros.get(eje), str):
-                # La caja de una cara curva puede quedar holgada, así que cuentan solo las planas.
-                planas = [c[0][k] for c in cajas.values() if c[1][k] - c[0][k] <= tol]
-                if not planas:
-                    return set()
-                filtros = {**filtros, eje: min(planas) if filtros[eje] == "min" else max(planas)}
-        return {i for i in ids if self._cumple(dim, i, filtros, *cajas[i], tol)}
+            if filtros.get(eje) is None:
+                continue
+            planas = {i: p[:, k].mean() for i, p in puntos.items() if np.ptp(p[:, k]) <= tol}
+            v = filtros[eje]
+            if isinstance(v, str) and planas:
+                v = min(planas.values()) if v == "min" else max(planas.values())
+            puntos = {i: puntos[i] for i, x in planas.items() if abs(x - v) <= tol}
+        ids = set(puntos)
+        if dim == 2 and not interiores:
+            ids -= self._interiores(set().union(*(c.ids for c in self.cuerpos))).keys()
+        return {i for i in ids if self._cumple(dim, i, filtros, tol)}
+
+    @staticmethod
+    def _muestra(dim, i):
+        """Puntos que bastan para saber si una entidad está en un plano."""
+        if dim == 0:
+            return np.array([gmsh.model.getValue(0, i, [])])
+        if dim == 1:
+            a, b = gmsh.model.getParametrizationBounds(1, i)
+            return gmsh.model.getValue(1, i, np.linspace(a[0], b[0], 9)).reshape(-1, 3)
+        if gmsh.model.getType(2, i) != "Plane":
+            return np.array(gmsh.model.occ.getBoundingBox(2, i)).reshape(2, 3)
+        lados = gmsh.model.getBoundary([(2, i)], False, False)
+        return np.vstack([ModeloSolido._muestra(1, t) for _, t in lados])
 
     @staticmethod
     def _caja(dim, i):
@@ -570,15 +665,12 @@ class ModeloSolido:
         return c[:3], c[3:]
 
     @staticmethod
-    def _cumple(dim, i, filtros, c1, c2, tol):
+    def _cumple(dim, i, filtros, tol):
         o = gmsh.model.occ
-        for k, eje in enumerate("xyz"):
-            v = filtros.get(eje)
-            if v is not None:
-                if abs(c1[k] - v) > tol or abs(c2[k] - v) > tol:
-                    return False
+        c1, c2 = ModeloSolido._caja(dim, i)
         if filtros.get("dentro") is not None:
             q1, q2 = map(_vector, filtros["dentro"])
+            tol = 10 * tol + 3e-7  # OpenCASCADE agranda cada caja unos 1e-7
             if (c1 < q1 - tol).any() or (c2 > q2 + tol).any():
                 return False
         if filtros.get("cerca") is not None:
@@ -636,7 +728,7 @@ class ModeloSolido:
         tamano: medida de los elementos (por defecto, 1/10 de la caja del modelo).
         orden: 2 (cuadráticos, recomendado) o 1 (lineales).
         curvatura: elementos por vuelta completa en caras curvas; 0 lo desactiva.
-        minimo: medida mínima de los elementos.
+        minimo: medida mínima de los elementos (por defecto, 1/200 del tamaño general).
         """
         if tamano is not None:
             self._general["tamano"] = _positivo("tamano", tamano)
@@ -650,6 +742,11 @@ class ModeloSolido:
             self._general["curvatura"] = curvatura
         if minimo is not None:
             self._general["minimo"] = _positivo("minimo", minimo)
+        self._malla = None
+
+    def reiniciar_malla(self):
+        """Borra todos los ajustes de malla y vuelve a los generales por defecto."""
+        self._limpiar_malla_opciones()
         self._malla = None
 
     def refinar(self, zona, tamano, alcance=None):
@@ -683,7 +780,8 @@ class ModeloSolido:
 
         nx, ny y nz son los elementos en la dirección más cercana a cada eje. La
         `progresion` es la razón entre un elemento y el siguiente en cada dirección.
-        Un cuerpo más complejo se puede `partir` en bloques de seis caras.
+        Un cuerpo más complejo se puede `partir` en bloques de seis caras. Llamarlo de
+        nuevo reemplaza los ajustes del cuerpo.
         """
         n = tuple(self._cuenta(v) for v in (nx, ny, nz))
         p = tuple(_positivo("progresion", v) for v in progresion)
@@ -713,10 +811,14 @@ class ModeloSolido:
             return a
 
         extremos = {a: [t for _, t in m.getBoundary([(1, a)], False, False)] for a in grupo}
+        vecina = {a: [] for a in grupo}
         for x in lados:
             for a in x:
                 b = next(b for b in x if b != a and not set(extremos[a]) & set(extremos[b]))
                 grupo[raiz(a)] = raiz(b)
+                # Van en el mismo sentido si un lado de la cara une sus inicios.
+                igual = any(set(extremos[c]) == {extremos[a][0], extremos[b][0]} for c in x)
+                vecina[a].append((b, 1 if igual else -1))
         familias = {}
         for a in grupo:
             familias.setdefault(raiz(a), []).append(a)
@@ -731,8 +833,16 @@ class ModeloSolido:
         peso = [np.mean([np.abs(cuerda[a]) / np.linalg.norm(cuerda[a]) for a in f], 0) for f in fam]
         orden = max(itertools.permutations(range(3)), key=lambda o: sum(peso[k][o[k]] for k in range(3)))
         for f, eje in zip(fam, orden):
+            sentido, pila = {f[0]: 1}, [f[0]]
+            while pila:
+                a = pila.pop()
+                for b, s in vecina[a]:
+                    if b not in sentido:
+                        sentido[b] = s * sentido[a]
+                        pila.append(b)
+            hacia = sum(sentido[a] * cuerda[a][eje] for a in f)
             for a in f:
-                r = progresion[eje] if cuerda[a][eje] >= 0 else 1 / progresion[eje]
+                r = progresion[eje] if sentido[a] * hacia >= 0 else 1 / progresion[eje]
                 if a in hechas and (hechas[a][0] != n[eje] or not math.isclose(hechas[a][1], r)):
                     raise ErrorModelo("dos cuerpos unidos piden divisiones distintas en la misma arista")
                 hechas[a] = (n[eje], r)
@@ -755,15 +865,18 @@ class ModeloSolido:
             return t
 
         def transicion(listas, tam, alcance):
-            d = nuevo("Distance", listas, Sampling=100)
+            ((clave, ids),) = listas.items()
+            dim = {"SurfacesList": 2, "CurvesList": 1, "PointsList": 0}[clave]
+            largo = max((np.linalg.norm(np.subtract(*self._caja(dim, i))) for i in ids), default=0)
+            muestras = math.ceil(math.pi * largo / min(tam, max(alcance, tam / 2)))
+            d = nuevo("Distance", listas, Sampling=min(max(muestras, 20), 600 if dim == 2 else 20_000))
             usados.append(
                 nuevo("Threshold", InField=d, SizeMin=tam, SizeMax=general, DistMin=0, DistMax=max(alcance, 1e-12))
             )
 
         for zona, tam, alcance in self._locales:
             if isinstance(zona, Cuerpo):
-                if not zona.ids:
-                    continue
+                self._vivo(zona)
                 # Constant solo vale en las entidades indicadas; hay que incluir su frontera.
                 caras = {t for _, t in gmsh.model.getBoundary(self._dt([zona]), False, False)}
                 lados = {t for _, t in gmsh.model.getBoundary([(2, f) for f in caras], False, False)}
@@ -808,27 +921,48 @@ class ModeloSolido:
             gmsh.model.mesh.field.remove(t)
         opcion = gmsh.option.setNumber
         opcion("Mesh.MeshSizeMax", general)
-        opcion("Mesh.MeshSizeMin", g["minimo"] or 0)
+        opcion("Mesh.MeshSizeMin", g["minimo"] or general / 200)
         opcion("Mesh.MeshSizeExtendFromBoundary", 0 if self._locales else 1)
         opcion("Mesh.MeshSizeFromPoints", 0)
         opcion("Mesh.MeshSizeFromCurvature", g["curvatura"])
         opcion("Mesh.SecondOrderIncomplete", 1)
+        # Con excepciones, un error deja a Gmsh bloqueado para siempre; se leen del registro.
+        opcion("General.AbortOnError", 0)
         opcion("Mesh.HighOrderOptimize", 1 if g["orden"] == 2 else 0)
         self._campos(general)
         hechas = {}
-        for cuerpo, n, p, hexa in self._estructurados:
-            for i in cuerpo.ids:
-                self._aplicar_estructura(i, n, p, hexa, hechas)
+        estructura = {i: ajuste for c, *ajuste in self._estructurados for i in self._vivo(c).ids}
+        for i, ajuste in estructura.items():
+            self._aplicar_estructura(i, *ajuste, hechas)
         for sel, n in self._divisiones:
             for i in self._ids(sel, 1):
-                gmsh.model.mesh.setTransfiniteCurve(i, n + 1)
+                if i in hechas and hechas[i][0] != n:
+                    raise ErrorModelo("dividir_aristas contradice a estructurar en una arista")
+                if i not in hechas:
+                    gmsh.model.mesh.setTransfiniteCurve(i, n + 1)
+        gmsh.logger.start()
         try:
             gmsh.model.mesh.generate(3)
             gmsh.model.mesh.setOrder(g["orden"])
+            errores = [t for t in gmsh.logger.get() if t.startswith("Error")]
         except Exception as e:
-            raise ErrorModelo(f"no se pudo mallar: {e}. Prueba con otro tamaño de elemento") from None
+            errores = [str(e)]
+        finally:
+            gmsh.logger.stop()
+            opcion("General.AbortOnError", 2)
+        if errores:
+            raise ErrorModelo(f"no se pudo mallar ({errores[0]}). Prueba con otro tamaño de elemento")
         self._malla = self._leer_malla(vivos)
+        self._malla.enderezar()
         return self._malla
+
+    @staticmethod
+    def _vivo(cuerpo):
+        if not cuerpo.ids:
+            raise ErrorModelo(
+                f"{cuerpo.nombre} tenía ajustes de malla y ya no existe; usa reiniciar_malla() y defínelos otra vez"
+            )
+        return cuerpo
 
     def _leer_malla(self, vivos):
         m = gmsh.model.mesh
@@ -882,25 +1016,27 @@ class ModeloSolido:
         return {"minima": float(q.min()), "media": float(q.mean()), "malos": int((q < 0.1).sum()), "elementos": len(q)}
 
     # ---- materiales, apoyos y cargas ------------------------------------------------
-    def material(self, nombre, E, nu=0.3, densidad=0.0):
+    def material(self, nombre, E, nu=0.3, densidad=None):
         _positivo("E", E)
         if not -1 < nu < 0.5:
             raise ErrorModelo("nu debe ser mayor que -1 y menor que 0.5")
-        if not (math.isfinite(densidad) and densidad >= 0):
+        if densidad is not None and not (math.isfinite(densidad) and densidad >= 0):
             raise ErrorModelo("la densidad no puede ser negativa")
-        self.materiales[nombre] = solidos.MaterialSolido(float(E), float(nu), float(densidad))
+        self.materiales[nombre] = solidos.MaterialSolido(float(E), float(nu), densidad)
         return nombre
 
     def asignar(self, material, *cuerpos):
-        """Asigna un material a los cuerpos. Con un solo material definido no hace falta."""
+        """Asigna un material a los cuerpos. Con un solo material definido no hace falta.
+
+        Los pedazos y las copias que salgan después lo conservan.
+        """
         if material not in self.materiales:
             raise ErrorModelo(f"no existe el material {material!r}")
-        self._asignados += [(c, material) for c in self._lista(cuerpos)]
+        for c in self._lista(cuerpos):
+            self._material_de.update(dict.fromkeys(c.ids, material))
 
     def _material_por_volumen(self, vivos):
-        r = {}
-        for c, nombre in self._asignados:  # la última asignación manda
-            r.update(dict.fromkeys(c.ids, self.materiales[nombre]))
+        r = {i: self.materiales[nombre] for i, nombre in self._material_de.items()}
         faltan = vivos - r.keys()
         if faltan and len(self.materiales) != 1:
             raise ErrorModelo(
@@ -1050,8 +1186,8 @@ class ModeloSolido:
         if not self._apoyos:
             raise ErrorModelo("el modelo no tiene apoyos")
         materiales = self._material_por_volumen({b.cuerpo for b in malla.bloques})
-        if self._gravedad.any() and not any(x.densidad for x in materiales.values()):
-            raise ErrorModelo("la gravedad necesita un material con densidad")
+        if self._gravedad.any() and any(x.densidad is None for x in materiales.values()):
+            raise ErrorModelo("la gravedad necesita la densidad de todos los materiales")
         r = solidos.resolver(
             malla, materiales, self._restricciones(), self._fuerzas(), self._gravedad, formulacion, metodo
         )
@@ -1067,14 +1203,18 @@ class ResultadosGeometria(solidos.ResultadosSolido):
 
     def nodos(self, zona):
         """Índices de los nodos de una selección o un cuerpo."""
-        if isinstance(zona, Cuerpo):
-            return np.unique(np.concatenate([b.con.ravel() for b in self.malla.bloques if b.cuerpo in zona.ids]))
         if self._modelo._malla is not self.malla:
             raise ErrorModelo("el modelo cambió después de resolver; vuelve a llamar a resolver()")
+        if isinstance(zona, Cuerpo):
+            return np.unique(np.concatenate([b.con.ravel() for b in self.malla.bloques if b.cuerpo in zona.ids]))
         return self._modelo._nodos(zona)
 
     def reaccion(self, zona):
-        """Fuerza total [fx fy fz] que los apoyos ejercen en la zona."""
+        """Fuerza total [fx fy fz] que los apoyos ejercen en la zona.
+
+        Dos zonas que comparten una arista cuentan las dos los nodos de esa arista. Para
+        sumarlas sin repetir, pide la reacción de `zona1 + zona2`.
+        """
         return self.reacciones[self.nodos(zona)].sum(0)
 
     def valores(self, zona, nombre):

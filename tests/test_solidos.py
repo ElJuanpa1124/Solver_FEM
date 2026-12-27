@@ -300,3 +300,178 @@ def test_vtk_respeta_el_orden_de_los_nodos(m, tmp_path, hexaedros):
         e = 8 if hexaedros else 4
         for k, (p, q) in enumerate(aristas):
             assert np.allclose(x[c[e + k]], (x[c[p]] + x[c[q]]) / 2)
+
+
+# ---- uniones que sobreviven a operaciones posteriores ------------------------------
+def _rigidez(m):
+    """Fuerza para estirar 1e-3 el modelo entre sus dos extremos en x."""
+    m.mallado(0.4)
+    m.apoyo(m.caras(x="min")), m.apoyo(m.caras(x="max"), ux=1e-3)
+    return m.resolver().reaccion(m.caras(x="max"))[0]
+
+
+def _dos(m):
+    return m.caja((0, 0, 0), (1, 1, 1)), m.caja((1, 0, 0), (1, 1, 1))
+
+
+def _partir_pegado(m):
+    a, b = _dos(m)
+    m.unir_caras(a, b), m.partir(a, (0, 0, 0.5), "z")
+
+
+def _partir_dos_veces(m):
+    a = m.caja((0, 0, 0), (2, 1, 1))
+    _, q = m.partir(a, (1, 0, 0), "x")
+    m.partir(q, (0, 0, 0.5), "z")
+
+
+def _unir_en_cadena(m):
+    a, b = _dos(m)
+    m.unir_caras(a, b)
+    q1, q2 = m.partir(b, (0, 0.5, 0), "y")
+    m.unir(q1, q2)
+
+
+def _fundir_vecino(m):
+    a, b = m.caja((0, 0, 0), (1, 1, 1)), m.caja((1, 0, 0), (1, 1, 0.5))
+    m.unir_caras(a, b), m.unir(b, m.caja((1, 0, 0.5), (1, 1, 0.5)))
+
+
+@pytest.mark.parametrize("armar", [_partir_pegado, _partir_dos_veces, _unir_en_cadena, _fundir_vecino])
+def test_la_union_sobrevive_a_otras_operaciones(m, armar):
+    k = ModeloSolido()
+    k.material("m", 200e9, 0.3)
+    k.caja((0, 0, 0), (2, 1, 1))
+    referencia = _rigidez(k)
+    k.cerrar()
+    armar(m)
+    assert _rigidez(m) == pytest.approx(referencia, rel=0.01)
+
+
+def test_restar_en_la_union(m):
+    a, b = _dos(m)
+    m.unir_caras(a, b)
+    m.restar(a, m.cilindro((-1, 0.5, 0.5), "x", 0.2, 3))
+    assert (m.caras(interiores=True) - m.caras()).medida == pytest.approx(1 - math.pi * 0.04)
+
+
+def test_unir_caras_sobre_una_junta(m):
+    a, b = _dos(m)
+    m.unir_caras(a, b)
+    c = m.caja((0.5, 0, 1), (1, 1, 1))
+    # c también toca a a, que quedaría pegado sin haberlo pedido.
+    with pytest.raises(ErrorModelo, match="una sola llamada"):
+        m.unir_caras(b, c)
+    m.unir_caras(a, b, c)
+    assert (m.caras(interiores=True) - m.caras()).medida == pytest.approx(2)
+
+
+def test_no_pega_en_silencio_lo_que_estaba_suelto(m):
+    a, b = _dos(m)
+    c = m.caja((0, 0, 1), (2, 1, 1))
+    m.unir_caras(a, c)
+    with pytest.raises(ErrorModelo, match="mueve|muév"):
+        m.mover(a, vector=(1, 0, 0))
+    with pytest.raises(ErrorModelo, match="unidos=False"):
+        m.partir(c, (1, 0, 0), "x", unidos=False)
+    assert not (m.caras(b, interiores=True).ids & m.caras(a, interiores=True).ids)
+
+
+def test_partir_sueltos_actualiza_las_demas_referencias(m):
+    a = m.caja((0, 0, 0), (1, 1, 1))
+    p, _ = m.partir(a, (0.5, 0, 0), "x", unidos=False)
+    m.partir(p, (0, 0.5, 0), "y", unidos=False)
+    assert a.volumen == pytest.approx(1) and p.volumen == pytest.approx(0.5) and len(a.ids) == 3
+
+
+def test_material_sigue_a_los_pedazos(m):
+    m.material("al", 70e9)
+    a, b = m.caja((0, 0, 0), (1, 1, 1)), m.caja((1, 0, 0), (1, 1, 1))
+    m.asignar("m", a), m.asignar("al", b)
+    p, q = m.partir(b, (1.5, 0, 0), "x")
+    m.unir(a, p)
+    assert b.volumen == pytest.approx(0.5) and a.volumen == pytest.approx(1.5) and not p.ids
+    c = m.copiar(q, (0, 5, 0))
+    de = m._material_por_volumen(a.ids | q.ids | c.ids)
+    assert [de[next(iter(x.ids))].E for x in (a, q, c)] == [200e9, 70e9, 70e9]
+
+
+def test_extremos_de_un_cuerpo_pegado(m):
+    a, b = _dos(m)
+    m.unir_caras(a, b)
+    assert not m.caras(a, x="max").ids and len(m.caras(a, x="max", interiores=True)) == 1
+
+
+@pytest.mark.parametrize("lado", [1e-3, 5e-3, 1e3, 1e5])
+def test_selecciones_en_cualquier_escala(m, lado):
+    m.caja((0, 0, 0), (lado,) * 3)
+    assert all(len(m.caras(**{e: v})) == 1 for e in "xyz" for v in ("min", "max", 0))
+
+
+def test_gmsh_sigue_util_despues_de_un_error(m):
+    c = m.caja((0, 0, 0), (1, 1, 1))
+    m.estructurar(c, 4, 4, 4), m.dividir_aristas(m.aristas(x=0, y=0), 7)
+    with pytest.raises(ErrorModelo, match="contradice"):
+        m.mallar()
+    m.reiniciar_malla()
+    m.estructurar(c, 4, 4, 4), m.estructurar(c, 2, 2, 2), m.mallado(orden=1)
+    assert m.mallar().elementos == 8
+
+
+def test_ajustes_de_un_cuerpo_absorbido(m):
+    a, b = _dos(m)
+    m.refinar(b, 0.1), m.unir(a, b)
+    with pytest.raises(ErrorModelo, match="reiniciar_malla"):
+        m.mallar()
+
+
+def test_refinar_una_arista_larga(m):
+    m.caja((0, 0, 0), (40, 1, 1))
+    m.mallado(0.6, orden=1), m.refinar(m.aristas(y=0, z=0), 0.1)
+    n = m.mallar().nodos
+    x = np.sort(n[(abs(n[:, 1]) < 1e-9) & (abs(n[:, 2]) < 1e-9), 0])
+    assert np.diff(x).max() < 0.13
+
+
+@pytest.mark.parametrize("giro", [0, 30, 90])
+def test_progresion_igual_en_los_dos_extremos_de_un_medio_tubo(m, giro):
+    c = m.cilindro((0, 0, 0), "z", 2, 1, angulo=180)
+    m.restar(c, m.cilindro((0, 0, -1), "z", 1, 3))
+    m.girar(c, punto=(0, 0, 0), eje="z", angulo=giro)
+    m.mallado(orden=1), m.estructurar(c, 6, 6, 1, progresion=(1.3, 1.3, 1))
+    n = m.mallar().nodos
+    n = n[abs(n[:, 2]) < 1e-9]
+    r, t = np.hypot(n[:, 0], n[:, 1]), np.arctan2(n[:, 1], n[:, 0]) - math.radians(giro)
+    radios = [np.sort(r[abs(np.sin(t - k)) + (np.cos(t - k) < 0) < 1e-6]) for k in (0, math.pi)]
+    assert len(radios[0]) == 7 and np.allclose(*radios)
+
+
+def test_pieza_muy_esbelta(m):
+    c = m.caja((0, 0, 0), (5, 0.01, 0.01))
+    m.estructurar(c, 100, 1, 1)
+    m.apoyo(m.caras(x="min")), m.fuerza(m.caras(x="max"), (0, 0, -1))
+    r = m.resolver()
+    assert -r.valores(m.caras(x="max"), "uz")[1].mean() == pytest.approx(5**3 / (3 * 200e9 * 1e-8 / 12), rel=2e-3)
+
+
+def test_apoyos_contradictorios_en_un_eje(m):
+    m.caja((0, 0, 0), (1, 1, 1)), m.mallado(0.6)
+    m.apoyo(m.caras(x=0), ux=1e-3, uy=1, uz=0), m.apoyo(m.caras(x=0), ux=1.01e-3)
+    with pytest.raises(ErrorModelo, match="distintos"):
+        m.resolver()
+
+
+def test_cono_con_apoyo_normal(m):
+    m.cono((0, 0, 0), "z", 1, 0), m.mallado(0.5)
+    m.apoyo(m.caras(), "normal"), m.apoyo(m.caras(z=0)), m.gravedad("z")
+    m.material("m", 200e9, 0.3, densidad=1.0)
+    assert m.resolver().reacciones.sum(0)[2] == pytest.approx(-math.pi / 3, rel=0.03)
+
+
+def test_resultados_de_un_modelo_que_cambio(m):
+    a, b = m.caja((0, 0, 0), (1, 1, 1)), m.caja((3, 0, 0), (1, 1, 1))
+    m.mallado(0.6), m.apoyo(m.caras(x=0) + m.caras(x=3)), m.presion(m.caras(x=1), 1.0)
+    r = m.resolver()
+    m.eliminar(b)
+    with pytest.raises(ErrorModelo, match="cambió"):
+        r.valores(a, "vm")

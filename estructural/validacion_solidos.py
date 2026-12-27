@@ -10,8 +10,8 @@ import math
 
 import numpy as np
 
-from .geometria import ModeloSolido
 from .formas import FORMAS
+from .geometria import ModeloSolido
 from .malla import Bloque, Malla
 from .solidos import MaterialSolido, Restricciones, resolver
 

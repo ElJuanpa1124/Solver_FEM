@@ -25,7 +25,7 @@ FORMULACIONES = ("mejorada", "bbar", "completa")
 class MaterialSolido:
     E: float
     nu: float
-    densidad: float = 0.0
+    densidad: float | None = None
 
     @property
     def D(self):
@@ -257,7 +257,11 @@ class Restricciones:
         nodos = np.asarray(nodos, int)
         d = np.broadcast_to(np.asarray(direcciones, float), (len(nodos), 3))
         v = np.broadcast_to(np.asarray(valor, float), len(nodos))
-        for i, di, vi in zip(nodos.tolist(), d, v.tolist()):
+        norma = np.linalg.norm(d, axis=1)
+        for i, di, vi, ni in zip(nodos.tolist(), d, v.tolist(), norma.tolist()):
+            if ni < 1e-9:  # por ejemplo, la punta de un cono no tiene normal
+                continue
+            di, vi = di / ni, vi / ni
             self.filas.setdefault(i, []).append((di, vi))
 
     def base(self):
@@ -272,7 +276,8 @@ class Restricciones:
                 resto = v - sum(ci * vi for ci, vi in zip(c, vq))
                 norma = np.linalg.norm(r)
                 if norma < self.PARALELAS:
-                    if abs(resto) > 0.02 * max(abs(v), *map(abs, vq)):
+                    escala = max(abs(v), *(abs(ci * vi) for ci, vi in zip(c, vq)))
+                    if abs(resto) > (1e-6 + 2 * norma) * escala:
                         raise ErrorModelo(
                             f"dos apoyos piden desplazamientos distintos en el nodo {i + 1}"
                         )
@@ -353,26 +358,41 @@ def comprobar_apoyos(malla, Q, fijo):
 
 
 # ---- sistema de ecuaciones -------------------------------------------------------
-def _resolver_directo(K, b):
+def _directo(K):
     lu = splu(K.tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0, options={"SymmetricMode": True})
-    x = lu.solve(b)
-    return x + lu.solve(b - K @ x)
+    return lu.solve
 
 
-def _resolver_iterativo(K, b, modos):
+def _iterativo(K, modos):
     import pyamg
 
     ml = pyamg.smoothed_aggregation_solver(
         K.tobsr((3, 3)), B=modos, strength=("symmetric", {"theta": 0.0}), max_coarse=300
     )
     M = ml.aspreconditioner(cycle="V")
-    x, _ = cg(K, b, rtol=1e-9, maxiter=400, M=LinearOperator(K.shape, M.matvec))
-    return x
+    P = LinearOperator(K.shape, M.matvec)
+    return lambda b: cg(K, b, rtol=1e-8, maxiter=300, M=P)[0]
 
 
-def _residuo(K, x, b):
-    norma = np.linalg.norm(b)
-    return np.linalg.norm(b - K @ x) / norma if norma else 0.0
+def _refinar(K, b, resolver):
+    """Resuelve y corrige con el residuo. Devuelve (x, error relativo estimado).
+
+    El tamaño de la última corrección mide el error de x mejor que el residuo, que en
+    piezas esbeltas parece grande aunque la solución sea buena.
+    """
+    x, error = resolver(b), np.inf
+    for _ in range(4):
+        r = b - K @ x
+        if not np.isfinite(r).all():
+            return x, np.inf
+        dx = resolver(r) if r.any() else r
+        nuevo = np.linalg.norm(dx) / max(np.linalg.norm(x), 1e-300)
+        if not nuevo < error:
+            break
+        x, error = x + dx, nuevo
+        if error < 1e-9:
+            break
+    return x, error
 
 
 def resolver(malla, materiales, restricciones, fuerzas, aceleracion=(0, 0, 0), formulacion="mejorada", metodo="auto"):
@@ -397,7 +417,7 @@ def resolver(malla, materiales, restricciones, fuerzas, aceleracion=(0, 0, 0), f
     b = np.where(fijo, 0.0, fq - Kq @ u)
     Ks = (libre @ Kq @ libre + sp.diags(np.where(fijo, escala, 0.0))).tocsr()
     if np.any(b):
-        x = None
+        error = np.inf
         if metodo == "iterativo" or (metodo == "auto" and 3 * n > DIRECTO):
             c = malla.nodos - malla.nodos.mean(0)
             c = c / malla.tamano()
@@ -406,14 +426,14 @@ def resolver(malla, materiales, restricciones, fuerzas, aceleracion=(0, 0, 0), f
             R[:, 0, 4], R[:, 0, 5], R[:, 1, 3] = c[:, 2], -c[:, 1], -c[:, 2]
             R[:, 1, 5], R[:, 2, 3], R[:, 2, 4] = c[:, 0], c[:, 1], -c[:, 0]
             modos = (Q.transpose(0, 2, 1) @ R).reshape(-1, 6) * ~fijo[:, None]
-            x = _resolver_iterativo(Ks, b, modos)
-            if not _residuo(Ks, x, b) < 1e-8 and metodo == "auto":
-                x = None
-        if x is None:
-            x = _resolver_directo(Ks, b)
-        residuo = _residuo(Ks, x, b)
-        if not residuo < 1e-6:
-            raise ErrorPrecision(f"la solución no cumple el equilibrio (error relativo {residuo:.1e})")
+            x, error = _refinar(Ks, b, _iterativo(Ks, modos))
+        if metodo == "directo" or (metodo == "auto" and not error < 1e-6):
+            x, error = _refinar(Ks, b, _directo(Ks))
+        if not error < 1e-4:
+            raise ErrorPrecision(
+                f"la solución no converge (error relativo estimado {error:.1e}). Suele pasar con piezas "
+                "muy esbeltas o rigideces muy distintas; revisa también las unidades"
+            )
         u = u + np.where(fijo, 0.0, x)
     r = np.where(fijo, Kq @ u - fq, 0.0)
     return ResultadosSolido(

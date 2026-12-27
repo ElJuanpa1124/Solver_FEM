@@ -47,6 +47,34 @@ class Malla:
     def tamano(self):
         return float(np.linalg.norm(np.ptp(self.nodos, axis=0)))
 
+    def enderezar(self):
+        """Pone rectas las aristas de los elementos cuadráticos que se invierten al curvarse.
+
+        Pasa donde la superficie es muy curva para el tamaño de los elementos, como en la
+        punta de un cono. Devuelve cuántos elementos corrigió.
+        """
+        corregidos = 0
+        for _ in range(20):
+            malos = 0
+            for b in self.bloques:
+                f = FORMAS[b.tipo]
+                if not f.aristas:
+                    continue
+                con, minimo, maximo = b.con, np.inf, 0.0
+                for dN in f.dN(np.vstack([f.puntos, f.integracion[0]])):
+                    det = np.linalg.det(np.einsum("eni,nj->eij", self.nodos[con], dN))
+                    minimo, maximo = np.minimum(minimo, det), np.maximum(maximo, np.abs(det))
+                con = con[minimo <= 0.02 * maximo]
+                n = len(f.esquinas)
+                for k, (i, j) in enumerate(f.aristas):
+                    recto = (self.nodos[con[:, i]] + self.nodos[con[:, j]]) / 2
+                    malos += int(np.abs(recto - self.nodos[con[:, n + k]]).max(initial=0) > 0)
+                    self.nodos[con[:, n + k]] = recto
+                corregidos += len(con)
+            if not malos:
+                break
+        return corregidos
+
     def caras_de_elementos(self):
         """Esquinas de todas las caras de los elementos.
 
