@@ -71,6 +71,13 @@ class _Calculo:
         self.formulacion = formulacion if forma.nombre == "hex8" else "completa"
         self.media = None
         if self.formulacion == "bbar":
+            if T is not None:
+                # La dilatación del elemento es constante, y la térmica debe serlo también: si no,
+                # aparecen presiones falsas que crecen sin límite cuando nu se acerca a 0.5.
+                N = forma.N(forma.integracion[0])
+                V = np.stack([_jacobiano(X, forma.dN(p)[0])[1] * w for p, w in zip(*forma.integracion)], 1)
+                media = ((T @ N.T) * V).sum(1) / V.sum(1)
+                self.T = np.repeat(media[:, None], T.shape[1], 1)
             self.media = _dilatacion_media(X, forma, *forma.integracion)
 
     def B(self, p):

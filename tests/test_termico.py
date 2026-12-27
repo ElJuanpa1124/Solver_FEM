@@ -4,6 +4,7 @@ import pytest
 from estructural.errores import ErrorModelo
 from estructural.geometria import ModeloSolido
 from estructural.propiedades import tabla
+from estructural.termico import _Red, interpolar
 from estructural.validacion_termica import CASOS
 
 
@@ -158,3 +159,102 @@ def test_material_solo_mecanico_no_resuelve_calor(m):
     m.temperatura(m.caras(x="min"), 0.0)
     with pytest.raises(ErrorModelo, match="conductividad"):
         m.resolver_termico()
+
+
+@pytest.mark.parametrize("nx, nz, p, H", [(10, 30, 0.5, 0.01), (6, 40, 2, 0.02)])
+def test_interpola_en_elementos_alargados(m, nx, nz, p, H):
+    c = m.caja((0, 0, 0), (1, 0.2, H))
+    m.material("m", conductividad=1.0), m.estructurar(c, nx, 2, nz, progresion=(p, 1, 1))
+    m.temperatura(m.caras(x="min"), 0.0), m.temperatura(m.caras(x="max"), 100.0)
+    r = m.resolver_termico()
+    x = np.random.default_rng(1).random((400, 3)) * (1, 0.2, H)
+    assert np.allclose(interpolar(r.malla, r.temperatura(), x), 100 * x[:, 0], atol=1e-6)
+
+
+def dos_cubos(m, tam):
+    a, b = m.caja((0, 0, 0), (1, 1, 1)), m.caja((1, 0, 0), (1, 1, 1))
+    m.material("m", 1000.0, conductividad=1.0, dilatacion=1e-3), m.mallado(tam)
+    return a, b
+
+
+@pytest.mark.parametrize("caso", ["otro modelo", "partido", "unidos"])
+def test_cuerpos_sueltos_con_resultado_de_otra_geometria(m, caso):
+    a, b = dos_cubos(m, 0.5)
+    m.temperatura(m.caras(a), 50.0), m.temperatura(m.caras(b), 90.0)
+    r = m.resolver_termico()
+    e = ModeloSolido() if caso == "otro modelo" else m
+    if caso == "otro modelo":
+        a, b = dos_cubos(e, 0.35)
+    elif caso == "partido":
+        m.partir(b, (0, 0.5, 0), "y")
+    else:
+        m.mallado(0.35), m.unir_caras(a, b)
+    e.apoyo(e.caras(x="min") + e.caras(x="max"), "fijo")
+    e.aplicar_temperatura(r)
+    T, malla = e.resolver().campo("T"), e.malla
+    for bl in malla.bloques:
+        lado = malla.nodos[bl.con].mean(axis=(0, 1))[0] < 1
+        interior = np.abs(malla.nodos[bl.con][..., 0] - 1) > 1e-9
+        revisar = interior if caso == "unidos" else np.ones_like(interior)
+        assert np.allclose(T[bl.con][revisar], 50 if lado else 90)
+    if e is not m:
+        e.cerrar()
+
+
+def test_bbar_sin_presion_falsa_con_gradiente(m):
+    c = cubo(m, orden=1, nu=0.4999)
+    m.estructurar(c, 6, 6, 6)
+    isostatico(m)
+    m.aplicar_temperatura(lambda x, y, z: 20 + 100 * x)
+    r = m.resolver(formulacion="bbar")
+    assert max(np.abs(r.campo(s)).max() for s in ("sx", "sy", "sz")) <= 5  # E a dT = 100
+
+
+@pytest.mark.parametrize("metodo", ["euler", "crank-nicolson"])
+def test_no_se_pierde_un_pulso_entre_pasos(m, metodo):
+    cubo(m, 0.5, densidad=1.0, calor_especifico=1.0, conductividad=100.0)
+    m.calor(m.caras(x="min"), [(0, 0), (4, 0), (4.5, 10), (5, 0)])
+    r = m.resolver_transitorio(10, 3, inicial=0.0, metodo=metodo)
+    T = r.temperatura()
+    assert _Red(r.malla, r.materiales).almacenado(0 * T, T).sum() == pytest.approx(5, rel=1e-9)
+    m.quitar_cargas_termicas()
+    m.calor(m.caras(), lambda t: t**2)
+    r = m.resolver_transitorio(3, 3, inicial=0.0, metodo="euler")
+    assert r.en((0.5, 0.5, 0.5)) == pytest.approx(9, abs=0.05)
+
+
+def test_avisa_si_la_temperatura_sale_del_rango(m):
+    m.estructurar(m.caja((0, 0, 0), (0.05, 0.01, 0.01)), 10, 1, 1)
+    m.material("m", conductividad=15.0, densidad=7800, calor_especifico=500)
+    m.temperatura(m.caras(x="min"), 500.0)
+    with pytest.warns(UserWarning, match="rango posible"):
+        r = m.resolver_transitorio(0.1, 10)
+    assert "Aviso" in r.resumen()
+    assert not m.resolver_transitorio(200, 20).avisos
+
+
+def test_maximo_de_todo_el_proceso_aunque_no_se_guarde(m):
+    cubo(m, 0.5, densidad=1.0, calor_especifico=1.0)
+    m.temperatura(m.caras(x="min"), lambda t: 100 * np.sin(np.pi * t / 10))
+    r = m.resolver_transitorio(10, 10, inicial=0.0, guardar=10)
+    assert r.pico == (pytest.approx(100), pytest.approx(5))
+
+
+def test_cargas_repetidas_y_entradas_invalidas(m):
+    cubo(m, 0.5)
+    m.conveccion(m.caras(x="min"), 5.0, 0.0), m.conveccion(m.caras(x="min"), 5.0, 0.0)
+    with pytest.raises(ErrorModelo, match="dos veces"):
+        m.resolver_termico()
+    m.quitar_cargas_termicas()
+    m.temperatura(m.caras(x="min"), 7.0)
+    r = m.resolver_termico()
+    for p in [(np.nan, 0, 0), (1, 0), (1.3, 0.5, 0.5)]:
+        with pytest.raises(ErrorModelo):
+            r.en(p)
+    for malo in (True, "30", float("nan")):
+        with pytest.raises(ErrorModelo):
+            m.temperatura(m.caras(x="max"), malo)
+        with pytest.raises(ErrorModelo):
+            m.material("otro", 1.0, conductividad=malo)
+        with pytest.raises(ErrorModelo):
+            m.material("otro", 1.0, T_dilatacion=malo)

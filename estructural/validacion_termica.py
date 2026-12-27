@@ -61,10 +61,11 @@ def tubo():
     x = 0.14
     n = r.malla.nodos
     interior = np.abs(np.hypot(n[:, 0], n[:, 1]) - a) < 1e-6
+    Q = r.calor_nodal[-1][interior].sum()
     m.cerrar()
     return [
         *_rel("T en r = 0.14", r.en((x, 0, L / 2)), Ta - (Ta - Tb) * math.log(x / a) / math.log(b / a), 0.002),
-        *_rel("calor total", r.calor_nodal[-1][interior].sum(), 2 * math.pi * k * L * (Ta - Tb) / math.log(b / a), 0.002),
+        *_rel("calor total", Q, 2 * math.pi * k * L * (Ta - Tb) / math.log(b / a), 2e-3),
     ]
 
 
@@ -220,7 +221,10 @@ def tubo_termoelastico():
     # En la pared interior s3 es el menor entre el circunferencial y el axial.
     sz_a = nu * st_a - E * al * dT
     m.cerrar()
-    return [*_rel("menor principal interior", sa, min(st_a, sz_a), 0.02), *_rel("circunferencial exterior", sb, st_b, 0.02)]
+    return [
+        *_rel("menor principal interior", sa, min(st_a, sz_a), 0.02),
+        *_rel("circunferencial exterior", sb, st_b, 0.02),
+    ]
 
 
 @caso("Placa bimetálica calentada (Timoshenko)")

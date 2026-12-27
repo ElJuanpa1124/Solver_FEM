@@ -38,6 +38,8 @@ def tabla(nombre, v, eje="temperatura"):
     """Convierte un número o una lista de pares (x, valor) en `Tabla`."""
     if isinstance(v, Tabla):
         return v
+    if isinstance(v, (bool, np.bool_, str)):
+        raise ErrorModelo(f"{nombre} debe ser un número o una lista de pares ({eje}, valor), no {v!r}")
     if np.isscalar(v):
         pares = [(0.0, v)]
     else:
@@ -51,6 +53,40 @@ def tabla(nombre, v, eje="temperatura"):
     if any(b <= a for a, b in zip(x, x[1:])):
         raise ErrorModelo(f"en {nombre}, los valores de {eje} deben ir en orden creciente")
     return Tabla(tuple(map(float, x)), tuple(map(float, y)))
+
+
+class Serie:
+    """Valor de una carga en el tiempo: un número, una tabla [(tiempo, valor), ...] o una función."""
+
+    def __init__(self, nombre, v, minimo=-math.inf):
+        self.nombre, self.minimo = nombre, minimo
+        self.tabla = None if callable(v) else tabla(nombre, v, "tiempo")
+        self._f = v if callable(v) else self.tabla
+        self.fija = self.tabla is not None and self.tabla.constante
+        for y in self.tabla.y if self.tabla else ():
+            self._comprobar(y)
+
+    def _comprobar(self, y):
+        if not (math.isfinite(y) and y >= self.minimo):
+            falta = "no puede ser negativo" if math.isfinite(y) else "debe ser un número finito"
+            raise ErrorModelo(f"{self.nombre} {falta}")
+        return y
+
+    def __call__(self, t=None):
+        if self.fija:
+            return self.tabla.y[0]
+        if t is None:
+            raise ErrorModelo(f"{self.nombre} cambia con el tiempo; usa resolver_transitorio")
+        return self._comprobar(float(self._f(t)))
+
+    def media(self, a, b):
+        """Valor medio entre dos instantes: exacto en una tabla, con ocho puntos de Gauss en una función."""
+        if self.fija:
+            return self.tabla.y[0]
+        if self.tabla:
+            return float(self.tabla.integral(b) - self.tabla.integral(a)) / (b - a)
+        x, w = np.polynomial.legendre.leggauss(8)
+        return float(sum(wi * self((a + b + xi * (b - a)) / 2) for xi, wi in zip(x, w))) / 2
 
 
 @dataclass(frozen=True)
@@ -71,6 +107,9 @@ class MaterialSolido:
             v = getattr(self, n)
             if v is not None:
                 object.__setattr__(self, n, tabla(n, v))
+        Td = self.T_dilatacion
+        if Td is not None and (isinstance(Td, (bool, str)) or not math.isfinite(Td)):
+            raise ErrorModelo("T_dilatacion debe ser un número finito")
         for n in ("E", "conductividad", "calor_especifico"):
             v = getattr(self, n)
             if v is not None and min(v.y) <= 0:

@@ -13,7 +13,7 @@ from . import solidos, termico
 from .errores import ErrorModelo
 from .formas import FORMAS
 from .malla import Bloque, Malla
-from .propiedades import MaterialSolido, tabla
+from .propiedades import MaterialSolido, Serie
 
 EJES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
 GDL = ("ux", "uy", "uz")
@@ -963,7 +963,8 @@ class ModeloSolido:
     def _vivo(cuerpo):
         if not cuerpo.ids:
             raise ErrorModelo(
-                f"{cuerpo.nombre} tenía ajustes de malla y ya no existe; usa reiniciar_malla() y defínelos otra vez"
+                f"{cuerpo.nombre} ya no existe y tenía ajustes de malla o calor generado; usa reiniciar_malla() o "
+                "quitar_cargas_termicas() y defínelos otra vez"
             )
         return cuerpo
 
@@ -1109,65 +1110,58 @@ class ModeloSolido:
         self._gravedad = _vector(g)
 
     # ---- cargas térmicas ----------------------------------------------------------------
-    @staticmethod
-    def _serie(nombre, v):
-        """Número, tabla [(tiempo, valor), ...] o función del tiempo."""
-        if callable(v):
-            f = v
-        else:
-            tb = tabla(nombre, v, "tiempo")
-            if len(tb.x) == 1:
-                return lambda t: tb.y[0]
-            f = tb
-
-        def valor(t):
-            if t is None:
-                raise ErrorModelo(f"{nombre} cambia con el tiempo; usa resolver_transitorio")
-            r = float(f(t))
-            if not math.isfinite(r):
-                raise ErrorModelo(f"{nombre} no es un número finito en t = {t:g}")
-            return r
-
-        return valor
-
     def temperatura(self, zona, T):
         """Fija la temperatura de caras, aristas o puntos.
 
         En las cargas térmicas, cada valor es un número, una tabla [(tiempo, valor), ...]
-        o una función del tiempo. Una cara sin carga térmica está aislada.
+        o una función del tiempo (no de la temperatura). Una cara sin carga térmica está
+        aislada. En una arista que comparten dos caras con temperaturas distintas vale la
+        última que se definió.
         """
         self._ids(zona, 0, 1, 2)
-        self._termicas.append(("temperatura", zona, self._serie("la temperatura", T)))
+        self._termicas.append(("temperatura", zona, Serie("la temperatura", T)))
 
     def conveccion(self, caras, h, T_ambiente):
         """Convección con coeficiente `h` y un fluido a `T_ambiente`."""
         self._ids(caras, 2)
-        if np.isscalar(h) and not h >= 0:
-            raise ErrorModelo("h no puede ser negativo")
         self._termicas.append(
-            ("conveccion", caras, self._serie("h", h), self._serie("la temperatura ambiente", T_ambiente))
+            ("conveccion", caras, Serie("h", h, minimo=0.0), Serie("la temperatura ambiente", T_ambiente))
         )
 
     def flujo_calor(self, caras, q):
         """Calor por unidad de área; positivo entra al sólido."""
         self._ids(caras, 2)
-        self._termicas.append(("flujo", caras, self._serie("el flujo", q)))
+        self._termicas.append(("flujo", caras, Serie("el flujo", q)))
 
     def calor(self, caras, Q):
         """Calor total por unidad de tiempo repartido en las caras; positivo entra."""
         self._ids(caras, 2)
-        self._termicas.append(("calor", caras, self._serie("el calor", Q)))
+        self._termicas.append(("calor", caras, Serie("el calor", Q)))
 
     def generacion(self, cuerpo, q):
         """Calor generado por unidad de volumen dentro de un cuerpo."""
         (c,) = self._lista([cuerpo])
-        self._termicas.append(("generacion", c, self._serie("la generación", q)))
+        self._termicas.append(("generacion", c, Serie("la generación", q)))
+
+    def quitar_cargas_termicas(self):
+        """Borra las cargas térmicas y la temperatura aplicada, para definir otro caso."""
+        self._termicas, self._temperatura = [], None
 
     def _problema_termico(self):
         self._activar()
         malla = self.malla
         pr = termico.Problema(malla, self._material_por_volumen({b.cuerpo for b in malla.bloques}))
+        usadas = set()
         for tipo, zona, *v in self._termicas:
+            if tipo in ("temperatura", "conveccion"):
+                nuevas = {(tipo, zona.dim, i) for i in self._ids(zona, 0, 1, 2)}
+                if nuevas & usadas:
+                    nombre = "una temperatura fija" if tipo == "temperatura" else "convección"
+                    raise ErrorModelo(
+                        f"una misma zona tiene {nombre} definida dos veces; usa quitar_cargas_termicas() antes de "
+                        "definir otro caso"
+                    )
+                usadas |= nuevas
             if tipo == "temperatura":
                 pr.fijas.append((self._nodos(zona), *v))
             elif tipo == "generacion":
@@ -1192,15 +1186,17 @@ class ModeloSolido:
         """Temperaturas a lo largo del tiempo, en `pasos` iguales.
 
         inicial: temperatura de partida, un número o un resultado térmico anterior.
-        metodo: "euler" (estable siempre) o "crank-nicolson" (más preciso, pero oscila si
-        la temperatura cambia de golpe). guardar: conserva uno de cada tantos pasos.
+        metodo: "euler" o "crank-nicolson" (más preciso, pero oscila si la temperatura
+        cambia de golpe). Tras un cambio brusco, un paso muy corto para el tamaño de los
+        elementos da temperaturas fuera del rango posible; el resultado lo avisa.
+        guardar: conserva uno de cada tantos pasos.
         """
         _positivo("duracion", duracion)
         pasos, guardar = self._cuenta(pasos), self._cuenta(guardar)
         pr = self._problema_termico()
         if isinstance(inicial, termico.ResultadosTermicos):
             T0 = self._llevar(inicial, inicial.temperatura())
-        elif np.isscalar(inicial) and math.isfinite(inicial):
+        elif isinstance(inicial, (int, float, np.number)) and not isinstance(inicial, bool) and math.isfinite(inicial):
             T0 = np.full(len(pr.malla.nodos), float(inicial))
         else:
             raise ErrorModelo("inicial debe ser un número o un resultado térmico")
@@ -1209,23 +1205,14 @@ class ModeloSolido:
     def _llevar(self, r, T):
         """Interpola un resultado térmico a la malla de este modelo."""
         m = self._malla
-        if r.malla is m:
-            return T.copy()
-        propios, suyos = {b.cuerpo for b in m.bloques}, {b.cuerpo for b in r.malla.bloques}
-        if propios != suyos or r.modelo is not self:
-            return termico.interpolar(r.malla, T, m.nodos)
-        # Cuerpo por cuerpo: dos que se tocan sin estar unidos pueden tener temperaturas distintas.
-        salida = np.empty(len(m.nodos))
-        for c in propios:
-            n = np.unique(np.concatenate([b.con.ravel() for b in m.bloques if b.cuerpo == c]))
-            salida[n] = termico.interpolar(r.malla, T, m.nodos[n], {c})
-        return salida
+        return T.copy() if r.malla is m else termico.llevar(r.malla, T, m)
 
     def aplicar_temperatura(self, fuente, sin_esfuerzos=20.0, tiempo=None):
         """Usa temperaturas en el análisis estructural: dilatación y propiedades.
 
         fuente: un resultado térmico, de este modelo o de otro con la misma geometría y
-        cualquier malla; un número; o una función T(x, y, z). `sin_esfuerzos` es la
+        cualquier malla (se toma por posición: si mueves el cuerpo, calcúlalo de nuevo);
+        un número; o una función T(x, y, z). `sin_esfuerzos` es la
         temperatura a la que el sólido no está dilatado. `tiempo` elige el instante de un
         resultado transitorio; sin él se usa el último. Reemplaza la temperatura anterior.
         """

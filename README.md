@@ -40,12 +40,13 @@ El mismo `ModeloSolido` calcula temperaturas y las pasa al análisis estructural
 
 | Tarea | Comandos |
 |---|---|
-| Cargar | `temperatura` `conveccion` `flujo_calor` `calor` `generacion` |
+| Cargar | `temperatura` `conveccion` `flujo_calor` `calor` `generacion` `quitar_cargas_termicas` |
 | Resolver | `resolver_termico` (permanente) `resolver_transitorio` |
 | Pasar al modelo estructural | `aplicar_temperatura` y luego `resolver` |
 | Resultados | `temperatura` `flujo` `campo` `historia` `en` `maximo` `resumen` `calor_nodal` `guardar_vtk` |
 
 - `E`, `nu`, `conductividad`, `calor_especifico` y `dilatacion` pueden ser un número o una tabla `[(temperatura, valor), ...]`. Fuera de la tabla se usa el valor del extremo.
 - La dilatación es el coeficiente medio (secante) medido desde la temperatura sin esfuerzos. Si tu tabla parte de otra temperatura, dala en `T_dilatacion`.
-- Las cargas térmicas pueden cambiar con el tiempo: una tabla `[(tiempo, valor), ...]` o una función.
-- La malla térmica y la estructural pueden ser distintas. No hay radiación.
+- Las cargas térmicas pueden cambiar con el tiempo: una tabla `[(tiempo, valor), ...]` o una función del tiempo. `h` no puede depender de la temperatura.
+- Tras un cambio brusco, un paso de tiempo muy corto para el tamaño de los elementos da temperaturas fuera del rango posible. El resultado lo avisa en `avisos` y en `resumen`.
+- La malla térmica y la estructural pueden ser distintas. Las temperaturas se toman por posición: si mueves un cuerpo, calcúlalas de nuevo. No hay radiación.

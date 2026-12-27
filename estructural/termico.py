@@ -6,6 +6,8 @@ las cargas pueden depender de la temperatura y del tiempo.
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import scipy.sparse as sp
 from scipy.sparse.csgraph import connected_components
@@ -15,10 +17,11 @@ from scipy.spatial import cKDTree
 from .errores import ErrorModelo, ErrorPrecision
 from .formas import FORMAS
 from .propiedades import Tabla
-from .solidos import DIRECTO, _jacobiano, _lotes
+from .solidos import _jacobiano, _lotes
 
 TOLERANCIA = 1e-7  # cambio relativo de temperatura entre iteraciones
 ITERACIONES = 60
+DIRECTO = 10_000  # incógnitas; con más, conviene el gradiente conjugado
 MEMORIA = 1e9  # bytes que puede ocupar la geometría guardada
 
 
@@ -190,34 +193,41 @@ class Problema:
             for m in self.materiales.values()
         )
 
-    def en(self, t):
-        """(nodos fijos, su temperatura, matriz de convección, cargas) en el instante t."""
+    def en(self, a=None, b=None):
+        """(nodos fijos, su temperatura, matriz de convección, cargas, valores de h).
+
+        Sin tiempos, para el régimen permanente. Entre dos instantes, las cargas son la media
+        del paso, para no perder calor, y las temperaturas fijas son las del final.
+        """
+
+        def valor_de(serie):
+            return serie() if b is None else serie.media(a, b)
+
         n = len(self.malla.nodos)
         fijo, valor = np.zeros(n, bool), np.zeros(n)
         for nodos, T in self.fijas:
-            fijo[nodos], valor[nodos] = True, T(t)
+            fijo[nodos], valor[nodos] = True, T(b)
         H, f = sp.csr_matrix((n, n)), np.zeros(n)
-        for M, v, h, Ta in self.convecciones:
-            ht = h(t)
-            if ht < 0:
-                raise ErrorModelo("h no puede ser negativo")
-            H = H + M * ht
-            f += v * (ht * Ta(t))
+        hs = tuple(valor_de(h) for _, _, h, _ in self.convecciones)
+        for (M, v, _, Ta), h in zip(self.convecciones, hs):
+            H = H + M * h
+            f += v * (h * valor_de(Ta))
         for v, q in self.flujos:
-            f += v * q(t)
-        return fijo, valor, H, f
+            f += v * valor_de(q)
+        return fijo, valor, H, f, hs
 
 
 class _Lineal:
     """Resuelve sistemas con la misma matriz y nodos fijos."""
 
-    def __init__(self, A, fijo):
+    def __init__(self, A, fijo, rtol=1e-10):
+        self.rtol = rtol
         self.fijo, self.libre = fijo, np.flatnonzero(~fijo)
         self.A = A
         if not self.libre.size:
             return
         L = A[self.libre][:, self.libre]
-        if len(self.libre) <= 2 * DIRECTO:
+        if len(self.libre) <= DIRECTO:
             lu = splu(
                 L.tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0, options={"SymmetricMode": True}
             )
@@ -226,7 +236,7 @@ class _Lineal:
             import pyamg
 
             P = LinearOperator(L.shape, pyamg.smoothed_aggregation_solver(L).aspreconditioner().matvec)
-            self._resolver = lambda b, x0: cg(L, b, x0=x0, rtol=1e-10, maxiter=500, M=P)[0]
+            self._resolver = lambda b, x0: cg(L, b, x0=x0, rtol=rtol, maxiter=500, M=P)[0]
         self.L = L
 
     def __call__(self, b, valor, T0):
@@ -235,13 +245,13 @@ class _Lineal:
             r = (b - self.A @ T)[self.libre]
             x = self._resolver(r, T0[self.libre])
             error = np.linalg.norm(self.L @ x - r)
-            if not error <= 1e-6 * max(np.linalg.norm(r), np.finfo(float).tiny):
+            if not error <= max(1e-6, 10 * self.rtol) * max(np.linalg.norm(r), np.finfo(float).tiny):
                 raise ErrorPrecision("la solución térmica no converge; revisa las propiedades y sus unidades")
             T[self.libre] = x
         return T
 
 
-def _newton(residuo, tangente, T, fijo, sistema=None):
+def _newton(residuo, tangente, T, fijo, consejo, sistema=None):
     """Busca T con residuo(T) = 0 en los nodos libres; devuelve también el último sistema.
 
     Los nodos fijos ya deben tener su temperatura en T. La matriz se reutiliza mientras el
@@ -254,7 +264,7 @@ def _newton(residuo, tangente, T, fijo, sistema=None):
     for _ in range(ITERACIONES):
         reciente = sistema is None
         if reciente:
-            sistema = _Lineal(tangente(T), fijo)
+            sistema = _Lineal(tangente(T), fijo, 1e-4)  # las iteraciones corrigen el resto
         d = sistema(-r, cero, cero)
         escala = max(np.ptp(T), 1e-3 * np.abs(T).max(), 1e-9)
         norma, nueva = np.linalg.norm(r[libre]), T + d
@@ -277,9 +287,7 @@ def _newton(residuo, tangente, T, fijo, sistema=None):
                     mejor = no, otra, ro
             _, nueva, rn = mejor
         T, r = nueva, rn
-    raise ErrorPrecision(
-        "las propiedades según la temperatura no convergen; usa pasos de tiempo menores o tablas más suaves"
-    )
+    raise ErrorPrecision(f"las propiedades según la temperatura no convergen; {consejo}")
 
 
 def _comprobar_sujecion(malla, fijo, H):
@@ -300,17 +308,18 @@ def _comprobar_sujecion(malla, fijo, H):
 
 
 def permanente(pr: Problema):
-    fijo, valor, H, f = pr.en(None)
+    fijo, valor, H, f, _ = pr.en()
     _comprobar_sujecion(pr.malla, fijo, H)
     n = len(pr.malla.nodos)
     # Empieza en la media de las temperaturas conocidas.
-    conocidas = [*valor[fijo], *(Ta(None) for _, _, _, Ta in pr.convecciones)]
+    conocidas = [*valor[fijo], *(Ta() for _, _, _, Ta in pr.convecciones)]
     T = np.full(n, np.mean(conocidas))
 
     red = _Red(pr.malla, pr.materiales)
     T = _Lineal(red.conduccion(T) + H, fijo)(f, valor, T)
     if not pr.lineal:
-        T, _ = _newton(lambda T: red.calor(T) + H @ T - f, lambda T: red.conduccion(T) + H, T, fijo)
+        consejo = "la conductividad cambia muy de golpe con la temperatura: suaviza su tabla o usa una malla más fina"
+        T, _ = _newton(lambda T: red.calor(T) + H @ T - f, lambda T: red.conduccion(T) + H, T, fijo, consejo)
     r = np.where(fijo, red.calor(T) + H @ T - f, 0.0)
     return ResultadosTermicos(pr, np.array([0.0]), T[None], r[None], False)
 
@@ -322,23 +331,25 @@ def transitorio(pr: Problema, inicial, duracion, pasos, metodo="euler", guardar=
         m = pr.materiales[b.cuerpo]
         if m.calor_especifico is None or not m.rho > 0:
             raise ErrorModelo("el régimen transitorio necesita la densidad y el calor específico de cada material")
+    pr.metodo = metodo
     th = 1.0 if metodo == "euler" else 0.5
     tiempos = np.linspace(0, duracion, pasos + 1)
     dt = duracion / pasos
     T = np.array(inicial, float)
     lineal, red = pr.lineal, _Red(pr.malla, pr.materiales)
-    _, _, H0, f0 = pr.en(0.0)
+    avisos = _avisos_de_tablas(pr, tiempos)
+    limites = _Limites(pr, T)
+    pico = float(T.max()), 0.0
+    consejo = "usa pasos de tiempo menores o tablas más suaves"
     if lineal:
         K, C = red.conduccion(T), red.capacidad(T)
     guardados = {0: (T.copy(), np.zeros(len(T)))}
     sistema, clave = None, None
 
     for i in range(1, pasos + 1):
-        fijo, valor, H, f = pr.en(tiempos[i])
+        fijo, valor, H, f, nueva = pr.en(tiempos[i - 1], tiempos[i])
         T0 = T
-        explicito = (1 - th) * (f0 - red.calor(T0) - H0 @ T0) if th < 1 else 0.0
-        carga = th * f + explicito
-        nueva = tuple(h(tiempos[i]) for _, _, h, _ in pr.convecciones)
+        carga = f - (1 - th) * (red.calor(T0) + H @ T0) if th < 1 else f
         if nueva != clave:  # la matriz anterior solo sirve si no cambia h
             sistema, clave = None, nueva
 
@@ -353,17 +364,69 @@ def transitorio(pr: Problema, inicial, duracion, pasos, metodo="euler", guardar=
                 lambda T, H=H: red.capacidad(T) / dt + th * (red.conduccion(T) + H),
                 np.where(fijo, valor, T0),
                 fijo,
+                consejo,
                 sistema,
             )
+        limites.revisar(T, tiempos[i - 1], tiempos[i])
+        if T.max() > pico[0]:
+            pico = float(T.max()), float(tiempos[i])
         if i % guardar == 0 or i == pasos:
             # Calor medio del paso que entra por los nodos de temperatura fija.
             r = red.almacenado(T0, T) / dt + th * (red.calor(T) + H @ T) - carga
             guardados[i] = (T.copy(), np.where(fijo, r, 0.0))
-        H0, f0 = H, f
     orden = sorted(guardados)
-    return ResultadosTermicos(
+    r = ResultadosTermicos(
         pr, tiempos[orden], np.array([guardados[i][0] for i in orden]), np.array([guardados[i][1] for i in orden]), True
     )
+    r.pico, r.avisos = pico, avisos + limites.avisos()
+    for a in r.avisos:
+        warnings.warn(a, stacklevel=3)
+    return r
+
+
+def _avisos_de_tablas(pr, tiempos):
+    """Una temperatura fija solo se lee al final de cada paso: avisa si su tabla cambia entre medio."""
+    for _, T in pr.fijas:
+        if T.tabla and not T.fija:
+            x, y = np.array(T.tabla.x), np.array(T.tabla.y)
+            dentro = (x > tiempos[0]) & (x < tiempos[-1])
+            error = np.abs(np.interp(x, tiempos, T.tabla(tiempos)) - y)[dentro]
+            if error.size and error.max() > 0.05 * np.ptp(y):
+                return ["una temperatura fija cambia dentro de un paso y ese cambio se pierde; usa más pasos"]
+    return []
+
+
+class _Limites:
+    """Comprueba que la temperatura no salga del rango que permiten las cargas.
+
+    Sin calor que entre, nada puede superar a la mayor temperatura inicial, fija o ambiente;
+    sin calor que salga, nada puede bajar de la menor.
+    """
+
+    def __init__(self, pr, T):
+        self.pr, self.bajo, self.alto, self.fuera = pr, float(T.min()), float(T.max()), 0.0
+        self.menor, self.mayor = self.bajo, self.alto  # valores alcanzados
+        self.entra = self.sale = False
+
+    def revisar(self, T, a, b):
+        for _, q in self.pr.flujos:
+            v = q.media(a, b)
+            self.entra, self.sale = self.entra or v > 0, self.sale or v < 0
+        for v in [s(b) for _, s in self.pr.fijas] + [s.media(a, b) for *_, s in self.pr.convecciones]:
+            self.bajo, self.alto = min(self.bajo, v), max(self.alto, v)
+        exceso = max(0.0 if self.entra else T.max() - self.alto, 0.0 if self.sale else self.bajo - T.min())
+        self.fuera = max(self.fuera, float(exceso))
+        self.menor, self.mayor = min(self.menor, float(T.min())), max(self.mayor, float(T.max()))
+
+    def avisos(self):
+        redondeo = 1e-6 * max(abs(self.mayor), abs(self.menor))
+        if self.fuera <= 0.01 * (self.mayor - self.menor) + redondeo:
+            return []
+        return [
+            f"la temperatura sale hasta {self.fuera:.3g} grados del rango posible: el paso de tiempo es demasiado "
+            "corto para la malla tras un cambio brusco. Usa elementos más pequeños donde cambia o pasos más largos"
+            + (', o el método "euler"' if self.pr.metodo != "euler" else "")
+        ]
 
 
 class ResultadosTermicos:
@@ -374,6 +437,7 @@ class ResultadosTermicos:
         self.tiempos, self.T, self.calor_nodal = tiempos, T, calor_nodal
         self.es_transitorio = es_transitorio
         self._problema = problema
+        self.pico, self.avisos = None, []
 
     def temperatura(self, tiempo=None):
         """Temperatura de cada nodo. Interpola entre los instantes guardados; sin tiempo, el último."""
@@ -425,11 +489,11 @@ class ResultadosTermicos:
 
     def en(self, punto, tiempo=None):
         """Temperatura en cualquier punto del sólido."""
-        return float(interpolar(self.malla, self.temperatura(tiempo), np.array([punto], float))[0])
+        return float(interpolar(self.malla, self.temperatura(tiempo), _punto(punto), margen=0.15)[0])
 
     def historia(self, punto):
         """(tiempos, temperaturas) en un punto."""
-        return self.tiempos.copy(), interpolar(self.malla, self.T.T, np.array([punto], float))[0]
+        return self.tiempos.copy(), interpolar(self.malla, self.T.T, _punto(punto), margen=0.15)[0]
 
     def maximo(self, nombre="T", tiempo=None):
         """(valor, punto) donde el resultado es mayor."""
@@ -444,9 +508,9 @@ class ResultadosTermicos:
         T = self.T[-1]
         lineas.append(f"Temperatura: de {T.min():.5g} a {T.max():.5g}")
         if self.es_transitorio:
-            i = np.unravel_index(self.T.argmax(), self.T.shape)
-            lineas.append(f"Máxima en todo el proceso: {self.T.max():.5g}, en t = {self.tiempos[i[0]]:g}")
+            lineas.append(f"Máxima en todo el proceso: {self.pico[0]:.5g}, en t = {self.pico[1]:g}")
         lineas.append(f"Calor neto por las temperaturas fijas: {self.calor_nodal[-1].sum():.5g}")
+        lineas += [f"Aviso: {a}" for a in self.avisos]
         return "\n".join(lineas)
 
     def guardar_vtk(self, archivo, tiempo=None):
@@ -481,57 +545,151 @@ def _recortar(tipo, xi):
     return b if n == 3 else np.concatenate([b, np.clip(xi[..., 2:], -1, 1)], -1)
 
 
-def interpolar(malla, valores, puntos, cuerpos=None, candidatos=24):
+def _punto(p):
+    try:
+        x = np.asarray(p, float)
+    except (TypeError, ValueError):
+        x = np.array(np.nan)
+    if x.shape != (3,) or not np.isfinite(x).all():
+        raise ErrorModelo("un punto debe tener tres números finitos")
+    return x[None]
+
+
+class _Buscador:
+    """Encuentra en qué elemento de la malla está cada punto y en qué lugar de él."""
+
+    def __init__(self, malla, puntos, cuerpos=None):
+        self.malla, self.puntos = malla, np.asarray(puntos, float)
+        n = len(self.puntos)
+        self.distancia, self.talla = np.full(n, np.inf), np.ones(n)
+        self.bloque, self.elemento, self.xi = np.full(n, -1), np.zeros(n, int), np.zeros((n, 3))
+        for ib, b in enumerate(malla.bloques):
+            if cuerpos is None or b.cuerpo in cuerpos:
+                self._buscar(ib, b)
+
+    def _falta(self):
+        return self.distancia > 1e-9 * self.talla
+
+    def _buscar(self, ib, b):
+        X = self.malla.nodos[b.con]
+        centro = X.mean(1)
+        radio = np.linalg.norm(X - centro[:, None], axis=2).max(1)
+        # Casi siempre basta con los elementos de centro más cercano.
+        falta = np.flatnonzero(self._falta())
+        if not falta.size:
+            return
+        k = min(8, len(centro))
+        vecinos = cKDTree(centro).query(self.puntos[falta], k)[1].reshape(len(falta), k)
+        for j in range(k):
+            s = self._falta()[falta]
+            self._probar(ib, b, radio, falta[s], vecinos[s, j])
+        # Con elementos alargados o de tallas muy distintas no basta: se prueban todos los que
+        # tienen el punto dentro de su caja, agrupados por talla para no reunir demasiados.
+        falta = np.flatnonzero(self._falta())
+        if not falta.size:
+            return
+        bajo, alto = X.min(1) - 0.1 * radio[:, None], X.max(1) + 0.1 * radio[:, None]
+        clase = np.floor(np.log2(radio)).astype(int)
+        for c in np.unique(clase):
+            grupo = np.flatnonzero(clase == c)
+            arbol = cKDTree(centro[grupo])
+            for lote in np.array_split(falta, max(1, len(falta) // 5000)):
+                listas = arbol.query_ball_point(self.puntos[lote], 1.2 * radio[grupo].max())
+                cuantos = np.array([len(v) for v in listas])
+                if not cuantos.sum():
+                    continue
+                i = np.repeat(lote, cuantos)
+                e = grupo[np.concatenate(listas).astype(int)]
+                x = self.puntos[i]
+                en_caja = ((x >= bajo[e]) & (x <= alto[e])).all(1)
+                i, e = i[en_caja], e[en_caja]
+                if not i.size:
+                    continue
+                # Una vuelta por candidato: en cada una, un punto aparece una sola vez.
+                turno = np.arange(len(i)) - np.searchsorted(i, i)
+                for v in range(turno.max() + 1):
+                    s = (turno == v) & self._falta()[i]
+                    self._probar(ib, b, radio, i[s], e[s])
+
+    def _probar(self, ib, b, radio, i, e):
+        if not i.size:
+            return
+        f, x, X = FORMAS[b.tipo], self.puntos[i], self.malla.nodos[b.con[e]]
+        xi = np.tile(f.puntos.mean(0), (len(e), 1))
+        for _ in range(12):
+            N, dN = f.N(xi), f.dN(xi)
+            r = x - np.einsum("en,eni->ei", N, X)
+            J = np.einsum("eni,enj->eij", X, dN)
+            malo = np.abs(np.linalg.det(J)) < 1e-12 * radio[e] ** 3
+            J[malo] = np.eye(3) * radio[e[malo], None, None]
+            paso = np.linalg.solve(J, r[..., None])[..., 0]
+            xi = np.clip(xi + paso, -3, 3)
+            if np.abs(paso).max() < 1e-12:
+                break
+        fuera = _dentro(b.tipo, xi) > 1e-10
+        xi[fuera] = _recortar(b.tipo, xi[fuera])
+        d = np.linalg.norm(x - np.einsum("en,eni->ei", f.N(xi), X), axis=1)
+        mejor = d < self.distancia[i]
+        i, e = i[mejor], e[mejor]
+        self.distancia[i], self.talla[i], self.xi[i] = d[mejor], radio[e], xi[mejor]
+        self.bloque[i], self.elemento[i] = ib, e
+
+    def lejos(self, margen):
+        return ~(self.distancia <= margen * self.talla)
+
+    def evaluar(self, valores):
+        salida = np.full((len(self.puntos), *valores.shape[1:]), np.nan)
+        for ib, b in enumerate(self.malla.bloques):
+            i = np.flatnonzero(self.bloque == ib)
+            if i.size:
+                N = FORMAS[b.tipo].N(self.xi[i])
+                salida[i] = np.einsum("en,en...->e...", N, valores[b.con[self.elemento[i]]])
+        return salida
+
+
+def interpolar(malla, valores, puntos, cuerpos=None, margen=0.5):
     """Evalúa un campo nodal en otros puntos con las funciones de forma de la malla.
 
     Un punto apenas fuera toma el valor del borde: pasa en superficies curvas, donde dos
-    mallas no coinciden exactamente. Si queda más lejos que medio elemento, es un error.
+    mallas no coinciden exactamente. Si queda más lejos que `margen` elementos, es un error.
     """
-    puntos = np.asarray(puntos, float)
-    bloques = [b for b in malla.bloques if cuerpos is None or b.cuerpo in cuerpos]
-    forma_valor = valores.shape[1:]
-    salida = np.full((len(puntos), *forma_valor), np.nan)
-    distancia = np.full(len(puntos), np.inf)
-    talla = np.ones(len(puntos))
-    for b in bloques:
-        f = FORMAS[b.tipo]
-        esquinas = malla.nodos[b.con[:, : len(f.esquinas)]]
-        centro = esquinas.mean(1)
-        radio = np.linalg.norm(esquinas - centro[:, None], axis=2).max(1)
-        k = min(candidatos, len(centro))
-        _, vecinos = cKDTree(centro).query(puntos, k)
-        vecinos = vecinos.reshape(len(puntos), k)
-        for j in range(k):
-            falta = np.flatnonzero(distancia > 1e-9 * talla)
-            if not falta.size:
-                break
-            e, x = vecinos[falta, j], puntos[falta]
-            cerca = np.linalg.norm(x - centro[e], axis=1) <= 2.5 * radio[e]
-            falta, e, x = falta[cerca], e[cerca], x[cerca]
-            if not falta.size:
-                continue
-            X = malla.nodos[b.con[e]]
-            xi = np.tile(f.puntos.mean(0), (len(e), 1))
-            for _ in range(12):
-                N, dN = f.N(xi), f.dN(xi)
-                r = x - np.einsum("en,eni->ei", N, X)
-                J = np.einsum("eni,enj->eij", X, dN)
-                malo = np.abs(np.linalg.det(J)) < 1e-12 * radio[e] ** 3
-                J[malo] = np.eye(3) * radio[e[malo], None, None]
-                paso = np.linalg.solve(J, r[..., None])[..., 0]
-                xi = np.clip(xi + paso, -3, 3)
-                if np.abs(paso).max() < 1e-12:
-                    break
-            fuera = _dentro(b.tipo, xi) > 1e-10
-            xi[fuera] = _recortar(b.tipo, xi[fuera])
-            N = f.N(xi)
-            d = np.linalg.norm(x - np.einsum("en,eni->ei", N, X), axis=1)
-            mejor = d < distancia[falta]
-            i = falta[mejor]
-            distancia[i], talla[i] = d[mejor], radio[e[mejor]]
-            salida[i] = np.einsum("en,en...->e...", N[mejor], valores[b.con[e[mejor]]])
-    lejos = ~(distancia <= 0.5 * talla)
+    b = _Buscador(malla, puntos, cuerpos)
+    lejos = b.lejos(margen)
     if lejos.any():
-        p = ", ".join(f"{v:.4g}" for v in puntos[np.flatnonzero(lejos)[0]])
+        p = ", ".join(f"{v:.4g}" for v in b.puntos[np.flatnonzero(lejos)[0]])
         raise ErrorModelo(f"{int(lejos.sum())} punto(s) quedan fuera de la malla térmica, por ejemplo ({p})")
+    return b.evaluar(valores)
+
+
+def _volumenes(malla, b):
+    f, X = FORMAS[b.tipo], malla.nodos[b.con]
+    return sum(np.linalg.det(np.einsum("eni,nj->eij", X, f.dN(p)[0])) * w for p, w in zip(*f.integracion))
+
+
+def llevar(origen, valores, destino):
+    """Interpola un campo nodal a los nodos de otra malla de la misma geometría.
+
+    Va cuerpo por cuerpo, porque dos que se tocan sin estar unidos pueden tener valores
+    distintos en la misma cara. Los cuerpos se reconocen por el lugar que ocupan.
+    """
+    volumen_origen, volumen, comun = {}, {}, {}
+    for b in origen.bloques:
+        volumen_origen[b.cuerpo] = volumen_origen.get(b.cuerpo, 0.0) + _volumenes(origen, b).sum()
+    for b in destino.bloques:
+        v = _volumenes(destino, b)
+        volumen[b.cuerpo] = volumen.get(b.cuerpo, 0.0) + v.sum()
+        lugar = _Buscador(origen, destino.nodos[b.con].mean(1)).bloque
+        for i in np.unique(lugar[lugar >= 0]):
+            clave = b.cuerpo, origen.bloques[i].cuerpo
+            comun[clave] = comun.get(clave, 0.0) + v[lugar == i].sum()
+    salida = np.empty(len(destino.nodos))
+    for c in volumen:
+        nodos = np.unique(np.concatenate([b.con.ravel() for b in destino.bloques if b.cuerpo == c]))
+        # Junto a una cara curva, unos pocos elementos caen en el cuerpo vecino: no cuentan.
+        suyos = {o for (d, o), v in comun.items() if d == c and v > 0.1 * min(volumen[c], volumen_origen[o])}
+        buscador = _Buscador(origen, destino.nodos[nodos], suyos)
+        lejos = buscador.lejos(0.5)
+        salida[nodos] = buscador.evaluar(valores)
+        if lejos.any():
+            salida[nodos[lejos]] = interpolar(origen, valores, destino.nodos[nodos[lejos]])
     return salida
