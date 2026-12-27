@@ -10,6 +10,7 @@ import tempfile
 import traceback
 from pathlib import Path
 
+import numpy as np
 from PySide6.QtCore import QElapsedTimer, QEventLoop, QProcess, QProcessEnvironment, QSettings, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence, QOffscreenSurface, QOpenGLContext, QSurfaceFormat
 from PySide6.QtWidgets import (
@@ -703,6 +704,10 @@ class Ventana(QMainWindow):
 
 def _probar(app, v, archivo, imagen):
     """Abre y resuelve un modelo, guarda la imagen de la ventana y sale. Comprueba el programa instalado."""
+    informe = Path(imagen).with_suffix(".txt")
+    if not Path(archivo).is_file():
+        informe.write_text(f"no existe {archivo}", encoding="utf-8")
+        return 1
     fin = QElapsedTimer()
     fin.start()
     v.abrir(archivo, ejemplo=True)
@@ -716,11 +721,16 @@ def _probar(app, v, archivo, imagen):
     esperar()
     v.ejecutar("resolver")
     esperar()
-    v.grab().save(imagen)
-    v.vista.screenshot(str(Path(imagen).with_suffix(".vista.png")))
-    bien = bool(v.escena["resultados"]) and not v.escena["error"] and not v.fallos
+    guardada = v.grab().save(imagen)
+    vista = v.vista.screenshot(str(Path(imagen).with_suffix(".vista.png")))
+    # Una vista que no se dibujó tiene un solo color o muy pocos.
+    dibujada = len(np.unique(vista.reshape(-1, vista.shape[-1]), axis=0)) > 50
+    bien = bool(v.escena["resultados"]) and not v.escena["error"] and not v.fallos and guardada and dibujada
     if not bien:
-        Path(imagen).with_suffix(".txt").write_text(v.estado.text() + "\n" + v.mensajes.toPlainText(), encoding="utf-8")
+        informe.write_text(
+            f"{v.estado.text()}\n{v.mensajes.toPlainText()}\nimagen guardada: {guardada}, vista dibujada: {dibujada}",
+            encoding="utf-8",
+        )
     v.editor.document().setModified(False)
     v.close()
     return 0 if bien else 1
@@ -729,7 +739,10 @@ def _probar(app, v, archivo, imagen):
 def _opengl_sirve():
     """Si el equipo tiene OpenGL 3.2 o posterior, que es lo que pide la vista 3D."""
     c, s = QOpenGLContext(), QOffscreenSurface()
-    c.setFormat(QSurfaceFormat.defaultFormat())
+    pedido = QSurfaceFormat()  # lo mismo que pide VTK; algunos controladores solo dan 3.2 en este perfil
+    pedido.setVersion(3, 2)
+    pedido.setProfile(QSurfaceFormat.CoreProfile)
+    c.setFormat(pedido)
     if not c.create():
         return False
     s.setFormat(c.format())

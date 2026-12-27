@@ -266,10 +266,11 @@ def test_no_elige_lo_que_esta_tapado(ventana):
     v = ventana
     v._cargar("from estructural import ModeloSolido\nm = ModeloSolido()\nc = m.caja((0, 0, 0), (100, 100, 2))\n", None)
     esperar(v)
+    # Las del fondo: detrás de cada una, a pocos píxeles, está la de abajo, tapada por la placa.
     g = v._modelo()
     for modo, punto, esperado in (
-        ("aristas", (100, 50, 2), 'm.aristas(x="max", z="max")'),
-        ("puntos", (100, 100, 2), 'm.puntos(x="max", y="max", z="max")'),
+        ("aristas", (0, 50, 2), 'm.aristas(x="min", z="max")'),
+        ("puntos", (0, 0, 2), 'm.puntos(x="min", y="min", z="max")'),
     ):
         v.vista.modo_seleccion = modo
         p = v.vista._proyectar(np.array([punto], float))[0][0]
@@ -300,3 +301,10 @@ def test_ejemplos_en_la_ventana(ventana, nombre):
         v.que.setCurrentIndex(i)
     v.instante.setValue(1)
     v._pintar()
+
+
+def test_probar_no_se_queda_esperando_si_falta_el_archivo(ventana, tmp_path):
+    from estructural.aplicacion.ventana import _probar
+
+    assert _probar(None, ventana, str(tmp_path / "no.py"), str(tmp_path / "a.png")) == 1
+    assert "no existe" in (tmp_path / "a.txt").read_text(encoding="utf-8")
