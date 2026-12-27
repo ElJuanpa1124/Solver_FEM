@@ -12,7 +12,7 @@ pytest
 
 ## Aplicación de escritorio
 
-`estructural-app` abre la ventana (`pip install -e ".[app]"`). En Windows, cada prueba de GitHub Actions deja el programa listo en el archivo `estructural-windows`: descomprímelo y abre `Estructural App.exe`.
+`estructural-app` abre la ventana (`pip install -e ".[app]"`). En Windows, cada prueba de GitHub Actions deja el instalador en el archivo `instalador-windows`. La guía está en [docs/guia.md](docs/guia.md).
 
 - Todo lo que haces en la ventana escribe una línea en el script, así que el modelo siempre se puede repetir, editar y guardar.
 - Haz clic en caras, aristas o puntos de la vista 3D para usarlos en un comando.
