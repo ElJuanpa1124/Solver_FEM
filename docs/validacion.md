@@ -66,4 +66,5 @@ La diferencia es la mayor del caso, relativa a la referencia. En los ejemplos de
 
 - **Kattan 5.2:** los esfuerzos impresos de las barras 2, 4 y 6 no cumplen el equilibrio. La referencia de esas barras se calculó por equilibrio.
 - **Kattan 16.1:** el libro llega a una matriz singular y descarta su resultado. La referencia es la solución exacta.
-- Una diferencia grande en un caso de sólidos viene del tamaño de la malla usada en la prueba, no del límite del método: baja al refinar.
+- **Ejemplos del libro con diferencias de 1 % a 12 %:** vienen del redondeo impreso. Por ejemplo, el libro da -4e-9 donde el programa obtiene -3.503e-9.
+- En los demás casos de sólidos, la diferencia depende del tamaño de la malla usada en la prueba y baja al refinar.
