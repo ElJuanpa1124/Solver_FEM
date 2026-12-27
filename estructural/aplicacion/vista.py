@@ -1,0 +1,341 @@
+"""Vista 3D: geometría con selección, malla y resultados."""
+
+from __future__ import annotations
+
+import numpy as np
+import pyvista as pv
+import vtk
+from pyvistaqt import QtInteractor
+from PySide6.QtCore import QEvent, Qt, Signal
+
+FONDO = "#f4f5f7"
+SOLIDO = "#b8c4d2"
+ELEGIDO = "#f5a623"
+BORDE = "#38424e"
+MARCAS = {"apoyo": "#2e7dd1", "carga": "#d64545", "termica": "#e07b1f"}
+MAPA = "turbo"
+DIMENSION = {"caras": 2, "aristas": 1, "puntos": 0}
+NOMBRES = {
+    "vm": "Von Mises", "u": "Desplazamiento total", "ux": "Desplazamiento x", "uy": "Desplazamiento y",
+    "uz": "Desplazamiento z", "sx": "Esfuerzo x", "sy": "Esfuerzo y", "sz": "Esfuerzo z", "sxy": "Cortante xy",
+    "syz": "Cortante yz", "szx": "Cortante zx", "s1": "Principal 1", "s2": "Principal 2", "s3": "Principal 3",
+    "T": "Temperatura", "q": "Flujo de calor", "qx": "Flujo x", "qy": "Flujo y", "qz": "Flujo z",
+}  # fmt: skip
+NOMBRES_BARRAS = {
+    "u": "Desplazamiento total", "N": "Fuerza axial N", "Vy": "Cortante Vy", "Vz": "Cortante Vz",
+    "T": "Torsión T", "My": "Momento My", "Mz": "Momento Mz",
+}  # fmt: skip
+
+
+def _rejilla(malla):
+    celdas = {}
+    for tipo, con, _ in malla["bloques"]:
+        celdas.setdefault(tipo, []).append(con)
+    r = pv.UnstructuredGrid({t: np.vstack(c) for t, c in celdas.items()}, np.asarray(malla["puntos"], float))
+    return r
+
+
+def _lineas(puntos, pares):
+    return pv.PolyData(np.asarray(puntos, float), lines=np.column_stack([np.full(len(pares), 2), pares]).ravel())
+
+
+def _adelantar(actor):
+    """Lo dibuja apenas por delante, para que no se mezcle con la cara que cubre."""
+    m = actor.mapper
+    m.SetResolveCoincidentTopologyToPolygonOffset()
+    m.SetRelativeCoincidentTopologyPolygonOffsetParameters(-2, -2)
+    m.SetRelativeCoincidentTopologyLineOffsetParameters(-4, -4)
+    m.SetRelativeCoincidentTopologyPointOffsetParameter(-6)
+
+
+class Vista(QtInteractor):
+    """Muestra una escena del trabajador. Avisa con `elegido` cuando cambia la selección."""
+
+    elegido = Signal()
+    sonda = Signal(str)
+
+    def __init__(self, padre=None, **opciones):
+        super().__init__(padre, auto_update=False, **opciones)
+        self.set_background(FONDO)
+        self.enable_parallel_projection()
+        self.add_axes(line_width=3)
+        self.modo_seleccion = "caras"
+        self.seleccion = []  # [(dim, id)]
+        self._dibujo = None  # geometría que se puede elegir
+        self._resultado = None
+        self._presion = None
+        self._actores = {}
+        self.talla = 1.0
+
+    # ---- ratón ------------------------------------------------------------------
+    def event(self, e):
+        # Un clic sin arrastrar elige; arrastrar gira la vista, como siempre.
+        if e.type() == QEvent.MouseButtonPress and e.button() == Qt.LeftButton:
+            self._presion = e.position()
+        elif e.type() == QEvent.MouseButtonRelease and e.button() == Qt.LeftButton and self._presion is not None:
+            d = e.position() - self._presion
+            self._presion = None
+            if abs(d.x()) + abs(d.y()) < 4:
+                r = super().event(e)
+                escala = self.devicePixelRatioF()
+                self.clic(e.position().x() * escala, self.render_window.GetSize()[1] - 1 - e.position().y() * escala)
+                return r
+        return super().event(e)
+
+    def clic(self, x, y):
+        """Elige lo que hay en un punto de la ventana, en píxeles desde abajo a la izquierda."""
+        if self._resultado is not None:
+            self._leer(x, y)
+        elif self._dibujo is not None:
+            cual = self._que_hay(x, y)
+            if cual is None:
+                return
+            if cual in self.seleccion:
+                self.seleccion.remove(cual)
+            else:
+                self.seleccion.append(cual)
+            self._pintar_seleccion()
+            self.elegido.emit()
+
+    def _tocar(self, x, y, actor, tolerancia=0.0005):
+        p = vtk.vtkCellPicker()
+        p.SetTolerance(tolerancia)
+        p.PickFromListOn()
+        p.AddPickList(actor)
+        p.Pick(x, y, 0, self.renderer)
+        return (p.GetCellId(), np.array(p.GetPickPosition())) if p.GetCellId() >= 0 else (None, None)
+
+    def _que_hay(self, x, y):
+        g, dim = self._dibujo, DIMENSION[self.modo_seleccion]
+        celda, punto = self._tocar(x, y, self._actores["caras"])
+        if dim == 2:
+            return None if celda is None else (2, int(g["cara"][celda]))
+        # Entre lo que cae cerca del clic, lo que está más al frente.
+        if dim == 1:
+            nombres, puntos = g["arista"][:, None].repeat(2, 1).ravel(), g["puntos"][g["segmentos"]]
+            medios = puntos[:, :1] + (puntos[:, 1:] - puntos[:, :1]) * np.linspace(0, 1, 9)[None, :, None]
+            nombres, puntos = np.repeat(g["arista"], 9), medios.reshape(-1, 3)
+        else:
+            nombres = np.array(list(g["vertices"]), int)
+            puntos = np.array(list(g["vertices"].values())).reshape(-1, 3)
+        if not len(puntos):
+            return None
+        px, fondo = self._proyectar(puntos)
+        d = np.hypot(px[:, 0] - x, px[:, 1] - y)
+        cerca = d < 14 * self.devicePixelRatioF()
+        if punto is not None:
+            cerca &= fondo <= self._proyectar(punto[None])[1][0] + 0.03 * self.talla
+        if not cerca.any():
+            return None
+        i = np.flatnonzero(cerca)
+        return dim, int(nombres[i[np.argmin(d[i] / 14 + (fondo[i] - fondo[i].min()) / self.talla * 5)]])
+
+    def _proyectar(self, puntos):
+        """(píxeles, profundidad en unidades del modelo) de unos puntos."""
+        c = self.renderer.GetActiveCamera()
+        w, h = self.render_window.GetSize()
+        m = c.GetCompositeProjectionTransformMatrix(w / h, -1, 1)
+        M = np.array([[m.GetElement(i, j) for j in range(4)] for i in range(4)])
+        q = np.column_stack([puntos, np.ones(len(puntos))]) @ M.T
+        q = q[:, :2] / q[:, 3:]
+        eje = np.array(c.GetDirectionOfProjection())
+        return (q + 1) / 2 * (w, h), (puntos - np.array(c.GetPosition())) @ eje
+
+    # ---- geometría -------------------------------------------------------------
+    def limpiar(self):
+        self.clear_actors()
+        self.scalar_bars.clear()
+        for w in list(self.renderer.actors):
+            self.remove_actor(w, render=False)
+        self._actores, self._dibujo, self._resultado = {}, None, None
+
+    def mostrar_geometria(self, modelo, encuadrar=False):
+        self.limpiar()
+        self.seleccion = []
+        if modelo["tipo"] == "barras":
+            self._mostrar_barras(modelo)
+        elif len(modelo["triangulos"]):
+            self._dibujo = modelo
+            p = modelo["puntos"]
+            self.talla = float(np.linalg.norm(np.ptp(p, axis=0)))
+            caras = pv.PolyData.from_regular_faces(p, modelo["triangulos"])
+            colores = np.tile(np.array(pv.Color(SOLIDO).int_rgb, np.uint8), (len(modelo["cara"]), 1))
+            for marca in modelo["marcas"]:
+                if marca["dim"] == 2:
+                    colores[np.isin(modelo["cara"], marca["ids"])] = pv.Color(MARCAS[marca["clase"]]).int_rgb
+            caras.cell_data["color"] = colores
+            self._actores["caras"] = self.add_mesh(
+                caras, scalars="color", rgb=True, smooth_shading=False, ambient=0.25, pickable=True, render=False,
+                name="caras",
+            )  # fmt: skip
+            if len(modelo["segmentos"]):
+                self.add_mesh(_lineas(p, modelo["segmentos"]), color=BORDE, line_width=2, name="aristas", render=False)
+            for k, marca in enumerate(modelo["marcas"]):
+                if marca["dim"] < 2:
+                    self._resaltar(marca["dim"], marca["ids"], MARCAS[marca["clase"]], f"marca{k}")
+        self._terminar(encuadrar)
+
+    def _resaltar(self, dim, ids, color, nombre):
+        g = self._dibujo
+        if dim == 2:
+            d = pv.PolyData.from_regular_faces(g["puntos"], g["triangulos"][np.isin(g["cara"], ids)])
+        elif dim == 1:
+            d = _lineas(g["puntos"], g["segmentos"][np.isin(g["arista"], ids)])
+        else:
+            d = pv.PolyData(np.array([g["vertices"][i] for i in ids], float).reshape(-1, 3))
+        a = self.add_mesh(
+            d, color=color, line_width=6, point_size=14, render_points_as_spheres=dim == 0, ambient=0.4,
+            name=nombre, pickable=False, render=False, reset_camera=False,
+        )  # fmt: skip
+        _adelantar(a)
+
+    def _pintar_seleccion(self):
+        for d in range(3):
+            self.remove_actor(f"elegido{d}", render=False)
+            ids = [i for dim, i in self.seleccion if dim == d]
+            if ids:
+                self._resaltar(d, ids, ELEGIDO, f"elegido{d}")
+        self.render()
+
+    def elegir(self, elementos):
+        self.seleccion = list(elementos)
+        if self._dibujo is not None:
+            self._pintar_seleccion()
+
+    def _mostrar_barras(self, m):
+        p = m["puntos"]
+        if not len(p):
+            return
+        self.talla = float(np.linalg.norm(np.ptp(p, axis=0))) or 1.0
+        if len(m["elementos"]):
+            self.add_mesh(_lineas(p, m["elementos"]), color="#4a6a8a", line_width=5, name="barras", render=False)
+        self.add_mesh(pv.PolyData(p), color=BORDE, point_size=9, render_points_as_spheres=True, render=False)
+        if m["apoyados"]:
+            self.add_mesh(pv.PolyData(p[m["apoyados"]]), color=MARCAS["apoyo"], point_size=18,
+                          render_points_as_spheres=True, name="apoyos", render=False)  # fmt: skip
+        for n, f in m["cargas"].items():
+            if np.linalg.norm(f[:3]) > 0:
+                v = f[:3] / np.linalg.norm(f[:3]) * self.talla * 0.12
+                self.add_mesh(pv.Arrow(start=p[n] - v, direction=v, scale="auto"), color=MARCAS["carga"], render=False)
+        if len(p) <= 200:
+            self.add_point_labels(
+                p, [str(i + 1) for i in range(len(p))], font_size=13, shape=None, always_visible=True, render=False,
+                show_points=False, name="numeros",
+            )  # fmt: skip
+
+    def _terminar(self, encuadrar):
+        if encuadrar:
+            self.view_isometric()
+            self.reset_camera()
+        self.reset_camera_clipping_range()
+        self.render()
+
+    # ---- malla --------------------------------------------------------------------
+    def mostrar_malla(self, malla, encuadrar=False):
+        self.limpiar()
+        self._agregar_solido(_rejilla(malla), dict(color="#cfd8e3"), None, True)
+        self._terminar(encuadrar)
+
+    def _agregar_solido(self, rejilla, opciones, corte, bordes):
+        """Dibuja el sólido; `corte` es (eje, fracción) o None."""
+        if corte:
+            eje, fraccion = corte
+            b = np.array(rejilla.bounds).reshape(3, 2)
+            k = "xyz".index(eje)
+            origen = b.mean(1)
+            origen[k] = b[k, 0] + fraccion * (b[k, 1] - b[k, 0])
+            rejilla = rejilla.clip(normal=eje, origin=origen, crinkle=bordes)
+            if not rejilla.n_cells:
+                return None
+        cuadratica = bool(np.isin(rejilla.celltypes, [24, 25, 26]).any())
+        s = rejilla.extract_surface(nonlinear_subdivision=1 if cuadratica else 0, algorithm="dataset_surface")
+        a = self.add_mesh(s, smooth_shading=False, ambient=0.3, name="solido", render=False, **opciones)
+        if bordes:
+            # Solo los lados de los elementos, no los triángulos con que se dibujan las caras curvas.
+            lados = rejilla.extract_surface(nonlinear_subdivision=0, algorithm="dataset_surface").extract_all_edges()
+            linea = self.add_mesh(lados, color=BORDE, line_width=1, opacity=0.6, name="lados", render=False,
+                                  reset_camera=False)  # fmt: skip
+            _adelantar(linea)
+        return a
+
+    # ---- resultados -------------------------------------------------------------------
+    def escala_automatica(self, r):
+        if r["clase"] == "termico" or not len(r["u"]):
+            return 0.0
+        mayor = np.linalg.norm(r["u"], axis=1).max()
+        puntos = r["puntos"] if r["clase"] == "barras" else r["malla"]["puntos"]
+        return 0.08 * float(np.linalg.norm(np.ptp(puntos, axis=0))) / mayor if mayor > 0 else 0.0
+
+    def mostrar_resultado(self, r, campo, escala=0.0, instante=0, bordes=False, corte=None, rango=None, encuadrar=False):
+        self.limpiar()
+        valores = np.asarray(r["campos"][campo], float)
+        todos = valores
+        if r["tiempos"] is not None or valores.ndim == 2:
+            valores = valores[instante]
+        rango = rango or (float(np.nanmin(todos)), float(np.nanmax(todos)))
+        if rango[1] - rango[0] <= 1e-9 * max(map(abs, rango)):
+            rango = (rango[0] - 0.5e-3 * (abs(rango[0]) or 1), rango[1] + 0.5e-3 * (abs(rango[1]) or 1))
+        nombres = NOMBRES_BARRAS if r["clase"] == "barras" else NOMBRES
+        colores = dict(
+            scalars="valor", cmap=MAPA, clim=rango, n_colors=12, show_scalar_bar=True,
+            scalar_bar_args=dict(
+                title=nombres.get(campo, campo), vertical=True, position_x=0.86, position_y=0.2, height=0.6,
+                width=0.07, title_font_size=15, label_font_size=13, color="black", fmt="%.4g", n_labels=7,
+            ),
+        )  # fmt: skip
+        self._resultado = dict(r=r, valores=valores, campo=campo, escala=escala)
+        if r["clase"] == "barras":
+            self._resultado_barras(r, campo, valores, escala, colores)
+        else:
+            rejilla = _rejilla(r["malla"])
+            self.talla = rejilla.length
+            rejilla.point_data["valor"] = valores
+            if r["clase"] == "solido" and escala:
+                rejilla.points = rejilla.points + escala * r["u"]
+            self._actores["solido"] = self._agregar_solido(rejilla, colores, corte, bordes)
+            self._resultado["puntos"] = np.asarray(rejilla.points)
+        self._terminar(encuadrar)
+
+    def _resultado_barras(self, r, campo, valores, escala, colores):
+        n = r["por_elemento"]
+        ne = len(r["puntos"]) // n
+        self.talla = float(np.linalg.norm(np.ptp(r["puntos"], axis=0))) or 1.0
+        i = np.arange(ne * n).reshape(ne, n)
+        pares = np.column_stack([i[:, :-1].ravel(), i[:, 1:].ravel()])
+        puntos = r["puntos"] + (escala * r["u"] if campo == "u" else 0)
+        self.add_mesh(_lineas(r["puntos"], pares), color="#9aa5b1", line_width=2, render=False)
+        if campo in ("u", "N", "T"):
+            linea = _lineas(puntos, pares)
+        else:
+            # Diagrama perpendicular a cada elemento, como en los libros.
+            eje = 1 if campo in ("Vy", "Mz") else 2
+            mayor = np.abs(valores).max() or 1.0
+            fuera = np.repeat(r["ejes"][:, eje], n, axis=0) * (valores / mayor * 0.12 * self.talla)[:, None]
+            borde = r["puntos"] + fuera
+            a, b = pares.T
+            relleno = pv.PolyData.from_regular_faces(
+                np.vstack([r["puntos"], borde]),
+                np.vstack([np.column_stack([a, b, b + ne * n]), np.column_stack([a, b + ne * n, a + ne * n])]),
+            )
+            relleno.point_data["valor"] = np.tile(valores, 2)
+            self.add_mesh(relleno, opacity=0.75, render=False, **{**colores, "show_scalar_bar": False})
+            linea = _lineas(borde, pares)
+        linea.point_data["valor"] = valores
+        self._actores["solido"] = self.add_mesh(linea, line_width=6, name="solido", render=False, **colores)
+        self._resultado["puntos"] = np.asarray(linea.points)
+
+    def _leer(self, x, y):
+        """Muestra el valor del nodo más cercano al clic."""
+        r, actor = self._resultado, self._actores.get("solido")
+        if actor is None:
+            return
+        celda, punto = self._tocar(x, y, actor, 0.0005 if r["r"]["clase"] != "barras" else 0.01)
+        if celda is None:
+            return
+        i = int(np.linalg.norm(r["puntos"] - punto, axis=1).argmin())
+        original = r["r"]["puntos"] if r["r"]["clase"] == "barras" else r["r"]["malla"]["puntos"]
+        self.add_mesh(pv.PolyData(r["puntos"][i]), color="black", point_size=12, render_points_as_spheres=True,
+                      name="sonda", reset_camera=False)  # fmt: skip
+        nombres = NOMBRES_BARRAS if r["r"]["clase"] == "barras" else NOMBRES
+        lugar = ", ".join(f"{v:.5g}" for v in original[i])
+        self.sonda.emit(f"{nombres.get(r['campo'], r['campo'])} = {r['valores'][i]:.6g} en ({lugar})")

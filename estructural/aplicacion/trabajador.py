@@ -1,0 +1,414 @@
+"""Ejecuta el script del usuario en otro proceso y guarda lo que la ventana va a mostrar.
+
+Va aparte para que la ventana siga respondiendo, se pueda detener el cálculo y un fallo
+de Gmsh no la cierre.
+"""
+
+from __future__ import annotations
+
+import pickle
+import sys
+import traceback
+from pathlib import Path
+
+import numpy as np
+
+from ..errores import ErrorModelo
+from ..modelo import Modelo
+
+MODOS = ("geometria", "malla", "resolver")
+
+
+class _Alto(BaseException):
+    """Detiene el script al llegar a la malla o al cálculo."""
+
+
+def ejecutar(archivo, salida, modo="resolver", original=None):
+    """Ejecuta `archivo` y guarda la escena en `salida`. Devuelve True si no hubo errores.
+
+    `original` es la ruta del script del usuario cuando `archivo` es una copia sin guardar.
+    """
+    codigo = Path(archivo).read_text(encoding="utf-8-sig")
+    archivo = Path(original or archivo).resolve()
+    espacio = {"__name__": "__main__", "__file__": str(archivo)}
+    resultados, error, modelos = [], None, []
+    sys.path.insert(0, str(archivo.parent))
+    restaurar = _vigilar(modo, resultados, modelos)
+    try:
+        exec(compile(codigo, str(archivo), "exec"), espacio)
+    except _Alto:
+        pass
+    except SystemExit:
+        pass
+    except BaseException as e:
+        error = _describir(e, str(archivo))
+        print(error["texto"], file=sys.stderr)
+    finally:
+        restaurar()
+        sys.path.remove(str(archivo.parent))
+    escena = {"modo": modo, "error": error, "modelos": [], "resultados": []}
+    nombres = _nombres(espacio)
+    for m in modelos:
+        try:
+            nombre = nombres.get(id(m), "")
+            escena["modelos"].append(_barras(m, nombre) if isinstance(m, Modelo) else _solido(m, nombre, nombres))
+        except Exception as e:
+            # Por ejemplo, un modelo que el script ya cerró.
+            if error is None and not isinstance(e, ErrorModelo):
+                raise
+    for i, r in enumerate(resultados):
+        escena["resultados"].append(_resultado(r, nombres.get(id(r), f"resultado {i + 1}")))
+    with open(salida, "wb") as f:
+        pickle.dump(escena, f, protocol=pickle.HIGHEST_PROTOCOL)
+    return error is None
+
+
+def _nombres(espacio):
+    """{id del objeto: cómo se escribe en el script}, también dentro de listas como `partes[0]`."""
+    r = {}
+    propios = {k: v for k, v in espacio.items() if not k.startswith("_")}
+    for k, v in propios.items():
+        r.setdefault(id(v), k)
+    for k, v in propios.items():
+        if isinstance(v, (list, tuple)):
+            for i, x in enumerate(v):
+                r.setdefault(id(x), f"{k}[{i}]")
+    return r
+
+
+def _describir(e, archivo):
+    linea = e.lineno if isinstance(e, SyntaxError) and e.filename == archivo else None
+    for marco in traceback.extract_tb(e.__traceback__):
+        if marco.filename == archivo:
+            linea = marco.lineno
+    if isinstance(e, ErrorModelo):
+        texto = str(e)
+    elif isinstance(e, KeyboardInterrupt):
+        texto = "ejecución interrumpida"
+    else:
+        texto = "".join(traceback.format_exception_only(e)).strip()
+    return {"texto": f"Línea {linea}: {texto}" if linea else texto, "linea": linea}
+
+
+def _vigilar(modo, resultados, modelos):
+    """Anota los modelos y resultados que crea el script, y lo detiene donde pide el modo."""
+    from ..geometria import ModeloSolido
+
+    originales = []
+
+    def cambiar(clase, nombre, nueva):
+        original = getattr(clase, nombre)
+        originales.append((clase, nombre, original))
+        setattr(clase, nombre, nueva(original))
+
+    def al_crear(original):
+        def crear(self, *a, **k):
+            original(self, *a, **k)
+            modelos.append(self)
+
+        return crear
+
+    def al_mallar(original):
+        def mallar(self):
+            if modo == "geometria":
+                raise _Alto
+            original(self)
+            if modo == "malla":
+                raise _Alto
+            return self._malla
+
+        return mallar
+
+    def al_resolver(original):
+        def resolver(self, *a, **k):
+            if modo != "resolver":
+                if modo == "malla" and isinstance(self, ModeloSolido):
+                    self.malla
+                raise _Alto
+            r = original(self, *a, **k)
+            resultados.append(r)
+            return r
+
+        return resolver
+
+    for clase in (Modelo, ModeloSolido):
+        cambiar(clase, "__init__", al_crear)
+        cambiar(clase, "resolver", al_resolver)
+    cambiar(ModeloSolido, "mallar", al_mallar)
+    for nombre in ("resolver_termico", "resolver_transitorio"):
+        cambiar(ModeloSolido, nombre, al_resolver)
+
+    def restaurar():
+        for clase, nombre, original in originales:
+            setattr(clase, nombre, original)
+
+    return restaurar
+
+
+# ---- sólidos -------------------------------------------------------------------
+def _solido(m, variable, nombres):
+    escena = {
+        "tipo": "solido",
+        "variable": variable,
+        "cuerpos": [
+            {"variable": nombres.get(id(c), ""), "nombre": c.nombre, "ids": sorted(c.ids), "volumen": c.volumen}
+            for c in m.cuerpos
+            if c.ids
+        ],
+        "materiales": list(m.materiales),
+        "marcas": _marcas(m),
+        "malla": _malla(m._malla) if m._malla is not None else None,
+    }
+    if m._malla is not None:
+        escena["calidad"] = m.calidad()
+    escena.update(_geometria(m, escena["cuerpos"], variable))
+    return escena
+
+
+def _marcas(m):
+    """Qué caras, aristas y puntos llevan cada apoyo y cada carga."""
+    titulos = {
+        "presion": "Presión", "traccion": "Tracción", "fuerza": "Fuerza", "momento": "Momento",
+        "temperatura": "Temperatura", "conveccion": "Convección", "flujo": "Flujo de calor", "calor": "Calor",
+    }  # fmt: skip
+    r = [("apoyo", "Apoyo " + " ".join(n), z) for z, n, _ in m._apoyos]
+    r += [("carga", titulos[t], z) for z, t, _ in m._cargas]
+    r += [("termica", titulos[t], z) for t, z, *_ in m._termicas if t != "generacion"]
+    return [{"clase": c, "titulo": t, "zona": z.texto, "dim": z.dim, "ids": sorted(z.ids)} for c, t, z in r]
+
+
+def _malla(malla):
+    from ..malla import ORDEN_VTK, TIPOS_VTK
+
+    return {
+        "puntos": malla.nodos,
+        "bloques": [(TIPOS_VTK[b.tipo], b.con[:, ORDEN_VTK.get(b.tipo, slice(None))], b.cuerpo) for b in malla.bloques],
+    }
+
+
+def _geometria(m, cuerpos, variable):
+    """Triángulos de cada cara y polilíneas de cada arista, solo para dibujar y elegir."""
+    import gmsh
+
+    vivos = set().union(*(c["ids"] for c in cuerpos)) if cuerpos else set()
+    vacia = {"puntos": np.zeros((0, 3)), "triangulos": np.zeros((0, 3), int), "cara": np.zeros(0, int)}
+    vacia.update(segmentos=np.zeros((0, 2), int), arista=np.zeros(0, int), vertices={}, expresiones={}, medidas={})
+    if not vivos:
+        return vacia
+    m._activar()
+    dt = [(3, i) for i in vivos]
+    caras = sorted({t for _, t in gmsh.model.getBoundary(dt, False, False)})
+    aristas = sorted({t for f in caras for _, t in gmsh.model.getBoundary([(2, f)], False, False)})
+    vertices = sorted({t for a in aristas for _, t in gmsh.model.getBoundary([(1, a)], False, False)})
+    cajas = np.array([gmsh.model.occ.getBoundingBox(*x) for x in dt])
+    talla = float(np.linalg.norm(cajas[:, 3:].max(0) - cajas[:, :3].min(0)))
+
+    mm, opcion = gmsh.model.mesh, gmsh.option.setNumber
+    mm.clear()
+    mm.removeConstraints()
+    for t in mm.field.list():
+        mm.field.remove(t)
+    opcion("Mesh.MeshSizeMax", talla / 12)
+    opcion("Mesh.MeshSizeMin", talla / 2000)
+    opcion("Mesh.MeshSizeExtendFromBoundary", 1)
+    opcion("Mesh.MeshSizeFromCurvature", 30)
+    opcion("General.AbortOnError", 0)
+    try:
+        mm.generate(2)
+    except Exception as e:
+        print(f"No se pudo dibujar toda la geometría: {e}", file=sys.stderr)
+    finally:
+        opcion("General.AbortOnError", 2)
+    etiquetas, xyz, _ = mm.getNodes()
+    lugar = np.zeros(int(etiquetas.max(initial=0)) + 1, int)
+    lugar[etiquetas.astype(int)] = np.arange(len(etiquetas))
+
+    def leer(dim, ids, tipo, n):
+        con, de = [np.zeros((0, n), int)], [np.zeros(0, int)]
+        for i in ids:
+            nodos = lugar[mm.getElementsByType(tipo, i)[1].astype(int)].reshape(-1, n)
+            con.append(nodos)
+            de.append(np.full(len(nodos), i))
+        return np.concatenate(con), np.concatenate(de)
+
+    triangulos, cara = leer(2, caras, 2, 3)
+    segmentos, arista = leer(1, aristas, 1, 2)
+    mm.clear()
+    medida = gmsh.model.occ.getMass
+    return {
+        "puntos": xyz.reshape(-1, 3),
+        "triangulos": triangulos,
+        "cara": cara,
+        "segmentos": segmentos,
+        "arista": arista,
+        "vertices": {i: np.array(gmsh.model.getValue(0, i, [])) for i in vertices},
+        "medidas": {(d, i): medida(d, i) for d, ids in ((2, caras), (1, aristas)) for i in ids},
+        "expresiones": {
+            **_expresiones(m, 2, caras, cuerpos, variable, talla),
+            **_expresiones(m, 1, aristas, cuerpos, variable, talla),
+            **_expresiones(m, 0, vertices, cuerpos, variable, talla),
+        },
+    }
+
+
+def _numero(v, talla):
+    """Número corto que no pierde precisión respecto al tamaño del modelo."""
+    v = round(float(v), max(0, 8 - int(np.floor(np.log10(talla)))))
+    return repr(int(v)) if v == int(v) and abs(v) < 1e15 else repr(v)
+
+
+def _expresiones(m, dim, ids, cuerpos, variable, talla):
+    """{(dim, id): texto} con una selección del script que da justo esa entidad.
+
+    Prefiere filtros que siguen valiendo si cambian las medidas, como x="max".
+    """
+    import gmsh
+
+    tol = 1e-6 * talla
+    metodo = {2: "caras", 1: "aristas", 0: "puntos"}[dim]
+    muestra = {i: m._muestra(dim, i) for i in ids}
+    interiores = set()
+    if dim == 2:
+        interiores = set(m._interiores(set().union(*(c["ids"] for c in cuerpos))))
+    centro = {i: muestra[i][0] if dim == 0 else np.array(gmsh.model.occ.getCenterOfMass(dim, i)) for i in ids}
+    radio = {i: _radio(m, dim, i) for i in ids}
+    # Entidades de cada cuerpo con variable, para poder escribir m.caras(pieza, ...).
+    de = {"": set(ids)}
+    for c in cuerpos:
+        if c["variable"]:
+            t = {f for _, f in gmsh.model.getBoundary([(3, i) for i in c["ids"]], False, False)}
+            for d in range(2, dim, -1):
+                t = {x for i in t for _, x in gmsh.model.getBoundary([(d, i)], False, False)}
+            de[c["variable"]] = t
+    grupos = {}
+    for cuerpo, propias in de.items():
+        for k, eje in enumerate("xyz"):
+            planas = {i: muestra[i][:, k].mean() for i in propias if np.ptp(muestra[i][:, k]) <= tol}
+            if not planas:
+                continue
+            for texto, v in (("min", min(planas.values())), ("max", max(planas.values()))):
+                grupos[cuerpo, f'{eje}="{texto}"'] = {i for i, x in planas.items() if abs(x - v) <= tol}
+        for i in propias:
+            if radio[i]:
+                texto = f"radio={_numero(radio[i], talla)}"
+                grupos[cuerpo, texto] = {j for j in propias if radio[j] and abs(radio[j] / radio[i] - 1) < 1e-4}
+    unicas = {}
+    for solo_exteriores in (True, False):
+        for (cuerpo, filtro), grupo in grupos.items():
+            g = grupo - interiores if solo_exteriores else grupo
+            if len(g) == 1:
+                (i,) = g
+                if i in unicas or (i in interiores) == solo_exteriores:
+                    continue
+                partes = [cuerpo] * bool(cuerpo) + ["interiores=True"] * (i in interiores) + [filtro]
+                unicas[i] = f"{variable}.{metodo}({', '.join(partes)})"
+    if dim == 0:
+        # Las esquinas salen de sus tres coordenadas extremas.
+        for i in ids:
+            f = [
+                f'{e}="{t}"'
+                for e in "xyz"
+                for t in ("min", "max")
+                if i in grupos.get(("", f'{e}="{t}"'), ())
+            ]
+            comunes = [grupos["", x] for x in f]
+            if f and set.intersection(*comunes) == {i}:
+                unicas.setdefault(i, f"{variable}.{metodo}({', '.join(f)})")
+    lista = np.array([centro[i] for i in ids]).reshape(-1, 3)
+    for i in ids:
+        if i in unicas:
+            continue
+        d = np.linalg.norm(lista - centro[i], axis=1)
+        otras = {j: x for j, x in zip(ids, d) if j != i}
+        extra = ["interiores=True"] if i in interiores else []
+        juntas = [j for j, x in otras.items() if x <= 100 * tol and (extra or j not in interiores)]
+        if juntas:
+            if radio[i] and not any(radio[j] and abs(radio[j] / radio[i] - 1) < 1e-4 for j in juntas):
+                extra.append(f"radio={_numero(radio[i], talla)}")
+                otras = {j: x for j, x in otras.items() if j not in juntas}
+            else:
+                continue  # no hay filtro que la distinga
+        cerca = min(otras.values(), default=talla) / 3
+        p = ", ".join(_numero(v, talla) for v in centro[i])
+        unicas[i] = f"{variable}.{metodo}({', '.join([*extra, f'cerca=(({p}), {cerca:.3g})'])})"
+    return {(dim, i): e for i, e in unicas.items()}
+
+
+def _radio(m, dim, i):
+    import gmsh
+
+    if dim == 0 or gmsh.model.getType(dim, i) not in ("Cylinder", "Sphere", "Circle"):
+        return None
+    medio = m._medio(dim, i)
+    if dim == 1:
+        curva = abs(gmsh.model.getCurvature(1, i, medio)[0])
+    else:
+        a, b = gmsh.model.getPrincipalCurvatures(i, medio)[:2]
+        curva = max(abs(a[0]), abs(b[0]))
+    return float(f"{1 / curva:.8g}") if curva > 0 else None
+
+
+# ---- barras ----------------------------------------------------------------------
+def _barras(m, variable):
+    return {
+        "tipo": "barras",
+        "variable": variable,
+        "puntos": np.array(list(m.nodos.values())).reshape(-1, 3),
+        "elementos": np.array([(e.i - 1, e.j - 1) for e in m.elementos.values()], int).reshape(-1, 2),
+        "clases": [e.tipo for e in m.elementos.values()],
+        "apoyados": sorted({n - 1 for n, _ in (*m.fijos, *m.resortes)}),
+        "cargas": {n - 1: np.asarray(f, float) for n, f in m.cargas.items()},
+        "materiales": list(m.materiales),
+        "secciones": list(m.secciones),
+    }
+
+
+# ---- resultados ---------------------------------------------------------------------
+def _resultado(r, titulo):
+    from ..solidos import COMPONENTES, ResultadosSolido, principales, von_mises
+    from ..termico import ResultadosTermicos
+
+    if isinstance(r, ResultadosTermicos):
+        q = [r.flujo(t) for t in r.tiempos] if r.es_transitorio else [r.flujo()]
+        q = np.array(q, np.float32)
+        campos = {"T": r.T, "q": np.linalg.norm(q, axis=2), "qx": q[..., 0], "qy": q[..., 1], "qz": q[..., 2]}
+        return {
+            "clase": "termico", "titulo": titulo, "malla": _malla(r.malla), "campos": campos,
+            "tiempos": r.tiempos if r.es_transitorio else None, "resumen": r.resumen(),
+        }  # fmt: skip
+    if isinstance(r, ResultadosSolido):
+        s = r.esfuerzo()
+        campos = {"vm": von_mises(s), "u": np.linalg.norm(r.u, axis=1)}
+        campos.update({f"u{e}": r.u[:, k] for k, e in enumerate("xyz")})
+        campos.update({n: s[:, k] for n, k in COMPONENTES.items()})
+        campos.update(zip(("s1", "s2", "s3"), principales(s).T))
+        if r.T is not None:
+            campos["T"] = r.T
+        return {
+            "clase": "solido", "titulo": titulo, "malla": _malla(r.malla), "campos": campos, "u": r.u,
+            "reacciones": r.reacciones, "tiempos": None, "resumen": r.resumen(),
+        }  # fmt: skip
+    m, n = r.modelo, 21
+    puntos, u, campos = [], [], {k: [] for k in ("N", "Vy", "Vz", "T", "My", "Mz")}
+    for k, e in m.elementos.items():
+        d = r.diagrama(k, n)
+        puntos.append(m.nodos[e.i] + np.outer(d["x"] / e.L, m.nodos[e.j] - m.nodos[e.i]))
+        u.append(np.column_stack([d["u"], d["v"], d["w"]]) @ e.R)
+        for c, lista in campos.items():
+            lista.append(d[c])
+    campos = {c: np.concatenate(v) if v else np.zeros(0) for c, v in campos.items()}
+    u = np.concatenate(u) if u else np.zeros((0, 3))
+    campos = {"u": np.linalg.norm(u, axis=1), **campos}
+    return {
+        "clase": "barras", "titulo": titulo, "puntos": np.concatenate(puntos) if puntos else np.zeros((0, 3)),
+        "por_elemento": n, "u": u, "campos": campos, "tiempos": None, "resumen": r.resumen(),
+        "ejes": np.array([e.R for e in m.elementos.values()]),
+    }  # fmt: skip
+
+
+def main(argv):
+    modo, archivo, salida, *original = argv
+    for s in (sys.stdout, sys.stderr):
+        if hasattr(s, "reconfigure"):
+            s.reconfigure(encoding="utf-8", line_buffering=True)
+    return 0 if ejecutar(archivo, salida, modo, *original) else 1
