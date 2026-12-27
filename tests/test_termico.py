@@ -258,3 +258,106 @@ def test_cargas_repetidas_y_entradas_invalidas(m):
             m.material("otro", 1.0, conductividad=malo)
         with pytest.raises(ErrorModelo):
             m.material("otro", 1.0, T_dilatacion=malo)
+
+
+# ---- convección según la temperatura ----------------------------------------------------
+@pytest.mark.parametrize("segun", ["superficie", "pelicula", "diferencia"])
+@pytest.mark.parametrize("tipo", ["tabla", "función de un número"])
+def test_conveccion_segun_la_temperatura(m, segun, tipo):
+    """Barra con flujo q: la temperatura de la superficie cumple q = h(x) (T - Ta)."""
+    cubo(m, hexa=True)
+    q, Ta = 400.0, 30.0
+    pares = [(0.0, 4.0), (40.0, 6.0), (200.0, 14.0)]
+
+    def h(x):
+        return 4 + x / 20 if x < 40 else 6 + (x - 40) / 20  # la misma tabla; no acepta arreglos
+
+    m.flujo_calor(m.caras(z="min"), q)
+    m.conveccion(m.caras(z="max"), pares if tipo == "tabla" else h, Ta, segun=segun)
+    r = m.resolver_termico()
+    T = r.en((0.5, 0.5, 1))
+    x = {"superficie": T, "pelicula": (T + Ta) / 2, "diferencia": T - Ta}[segun]
+    assert h(x) * (T - Ta) == pytest.approx(q, rel=1e-6)
+    assert r.en((0.5, 0.5, 0)) == pytest.approx(T + q / 2, rel=1e-6)
+
+
+@pytest.mark.parametrize("metodo", ["euler", "crank-nicolson"])
+def test_h_constante_da_lo_mismo_por_los_dos_caminos(m, metodo):
+    cubo(m, hexa=True, densidad=1.0, calor_especifico=5.0)
+    casos = []
+    for h, segun in ((3.0, "tiempo"), (3.0, "superficie"), (lambda x: 3.0, "diferencia")):
+        m.quitar_cargas_termicas()
+        m.temperatura(m.caras(x="min"), 100.0)
+        m.conveccion(m.caras(x="max"), h, [(0, 20), (2, 60)], segun=segun)
+        casos.append(m.resolver_transitorio(2.0, 8, 20.0, metodo=metodo))
+    for r in casos[1:]:
+        np.testing.assert_allclose(r.T, casos[0].T, rtol=1e-5)
+        np.testing.assert_allclose(r.calor_nodal, casos[0].calor_nodal, atol=1e-4 * abs(casos[0].calor_nodal).max())
+
+
+def test_conveccion_natural_puede_calentar(m):
+    """Con el fluido más caliente, el calor entra; sin otra carga, el cuerpo llega a su temperatura."""
+    cubo(m, densidad=1.0, calor_especifico=5.0)
+    m.conveccion(m.caras(), [(0, 0), (100, 10)], 120.0, segun="diferencia")
+    T = m.resolver_transitorio(5.0, 20, 20.0).T
+    assert (np.diff(T.mean(1)) > 0).all() and T.max() <= 120.001
+    np.testing.assert_allclose(m.resolver_termico().temperatura(), 120.0, atol=1e-3)
+
+
+def test_errores_de_h_segun_la_temperatura(m):
+    cubo(m)
+    cara = m.caras(z="max")
+    with pytest.raises(ErrorModelo, match="segun"):
+        m.conveccion(cara, 5.0, 20.0, segun="espacio")
+    with pytest.raises(ErrorModelo, match="negativo"):
+        m.conveccion(cara, [(0, 5), (10, -1)], 20.0, segun="superficie")
+    m.conveccion(cara, lambda x: -1.0, 20.0, segun="superficie")
+    with pytest.raises(ErrorModelo, match="negativo"):
+        m.resolver_termico()
+    m.quitar_cargas_termicas()
+    m.conveccion(cara, 0.0, 20.0, segun="diferencia")
+    with pytest.raises(ErrorModelo, match="indeterminada"):
+        m.resolver_termico()
+
+
+@pytest.mark.parametrize("segun", ["superficie", "diferencia"])
+@pytest.mark.parametrize(
+    "pares, q",
+    [([(0, 0), (10, 0), (50, 50)], 30.0), ([(0, 0), (50, 0), (60, 50)], 300.0), ([(0, 0), (150, 0), (1150, 100)], 40.0)],
+)
+def test_conveccion_que_empieza_a_cierta_temperatura(m, pares, q, segun):
+    """Con h = 0 en un tramo solo hay sujeción más allá de él."""
+    cubo(m, hexa=True)
+    m.flujo_calor(m.caras(z="min"), q)
+    m.conveccion(m.caras(z="max"), pares, 20.0, segun=segun)
+    T = m.resolver_termico().en((0.5, 0.5, 1))
+    x = T if segun == "superficie" else T - 20
+    assert np.interp(x, *zip(*pares)) * (T - 20) == pytest.approx(q, rel=1e-5)
+
+
+def test_funciones_de_h_poco_comunes(m):
+    cubo(m, hexa=True)
+
+    def cambia_su_argumento(T):
+        T[T < 50] = 50
+        return 0.1 * T
+
+    casos = [
+        (cambia_su_argumento, lambda T: 0.1 * np.maximum(T, 50), 100.0),
+        (lambda T: 20 - 0.2 * T, lambda T: 20 - 0.2 * T, 100.0),  # negativa lejos de la solución
+        (lambda T: np.where(T < 150, 0, 0.1 * (T - 150)), lambda T: 0.1 * (T - 150), 400.0),
+    ]
+    for h, real, q in casos:
+        m.quitar_cargas_termicas()
+        m.flujo_calor(m.caras(z="min"), q)
+        m.conveccion(m.caras(z="max"), h, 20.0, segun="superficie")
+        T = m.resolver_termico().en((0.5, 0.5, 1))
+        assert real(T) * (T - 20) == pytest.approx(q, rel=1e-5)
+    m.quitar_cargas_termicas()
+    m.conveccion(m.caras(z="max"), lambda T: "mucho", 20.0, segun="superficie")
+    with pytest.raises(ErrorModelo, match="función de h"):
+        m.resolver_termico()
+    m.quitar_cargas_termicas()
+    m.conveccion(m.caras(z="max"), [(0, 5), (50, 12)], 20.0)
+    with pytest.raises(ErrorModelo, match="indica segun"):
+        m.resolver_termico()

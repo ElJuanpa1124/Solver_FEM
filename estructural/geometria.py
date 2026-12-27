@@ -13,7 +13,7 @@ from . import solidos, termico
 from .errores import ErrorModelo
 from .formas import FORMAS
 from .malla import Bloque, Malla
-from .propiedades import MaterialSolido, Serie
+from .propiedades import MaterialSolido, Pelicula, Serie
 
 EJES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
 GDL = ("ux", "uy", "uz")
@@ -1121,12 +1121,16 @@ class ModeloSolido:
         self._ids(zona, 0, 1, 2)
         self._termicas.append(("temperatura", zona, Serie("la temperatura", T)))
 
-    def conveccion(self, caras, h, T_ambiente):
-        """Convección con coeficiente `h` y un fluido a `T_ambiente`."""
+    def conveccion(self, caras, h, T_ambiente, segun="tiempo"):
+        """Convección con coeficiente `h` y un fluido a `T_ambiente`.
+
+        `h` es un número, una tabla o una función. `segun` dice de qué depende: "tiempo", o la
+        temperatura de la "superficie", la de la "pelicula" (media entre superficie y fluido) o la
+        "diferencia" entre ambas, como en la convección natural.
+        """
         self._ids(caras, 2)
-        self._termicas.append(
-            ("conveccion", caras, Serie("h", h, minimo=0.0), Serie("la temperatura ambiente", T_ambiente))
-        )
+        h = Serie("h", h, minimo=0.0) if segun == "tiempo" else Pelicula(h, segun)
+        self._termicas.append(("conveccion", caras, h, Serie("la temperatura ambiente", T_ambiente)))
 
     def flujo_calor(self, caras, q):
         """Calor por unidad de área; positivo entra al sólido."""
@@ -1166,6 +1170,8 @@ class ModeloSolido:
                 pr.fijas.append((self._nodos(zona), *v))
             elif tipo == "generacion":
                 pr.flujos.append((termico.generacion(malla, dict.fromkeys(self._vivo(zona).ids, 1.0)), *v))
+            elif tipo == "conveccion" and isinstance(v[0], Pelicula):
+                pr.peliculas.append(termico._Superficie(malla, self._facetas(self._ids(zona, 2)), *v))
             else:
                 M, f, area = termico.superficie(malla, self._facetas(self._ids(zona, 2)))
                 if tipo == "conveccion":

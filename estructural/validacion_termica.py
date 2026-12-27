@@ -243,3 +243,38 @@ def bimetal():
     z = r.valores(m.aristas(x="max", z=h / 2), "uz")[1].mean()
     m.cerrar()
     return _rel("flecha del extremo", -z, 3 * (a2 - a1) * dT / (2 * h) * L**2 / 2, 0.01)
+
+
+@caso("Convección natural: h según la diferencia de temperatura")
+def conveccion_natural():
+    # h = C (T - Ta)^(1/4); el calor q sale por la cara superior: T - Ta = (q / C)^(4/5).
+    C, q, Ta, L, k = 2.0, 1500.0, 25.0, 0.05, 15.0
+    m = ModeloSolido()
+    c = m.caja((0, 0, 0), (0.02, 0.02, L))
+    m.material("m", conductividad=k), m.estructurar(c, 1, 1, 5)
+    m.flujo_calor(m.caras(z="min"), q)
+    m.conveccion(m.caras(z="max"), lambda d: C * d**0.25, Ta, segun="diferencia")
+    r = m.resolver_termico()
+    m.cerrar()
+    superficie = Ta + (q / C) ** 0.8
+    return [
+        *_rel("T en la superficie", r.en((0.01, 0.01, L)), superficie, 1e-6),
+        *_rel("T en la base", r.en((0.01, 0.01, 0)), superficie + q * L / k, 1e-6),
+    ]
+
+
+@caso("Enfriamiento de un cubo pequeño por convección natural")
+def enfriamiento_natural():
+    # Sin gradientes internos: rho c V dT/dt = -A C (T - Ta)^(5/4).
+    C, Ta, T0, a, rho, c = 2.0, 20.0, 220.0, 0.02, 7800.0, 500.0
+    m = ModeloSolido()
+    s = m.caja((0, 0, 0), (a, a, a))
+    m.material("m", conductividad=1e5, densidad=rho, calor_especifico=c), m.estructurar(s, 2, 2, 2)
+    m.conveccion(m.caras(), lambda d: C * d**0.25, Ta, segun="diferencia")
+    r = m.resolver_transitorio(6000.0, 60, T0, metodo="crank-nicolson")
+    m.cerrar()
+    filas = []
+    for t in (2000.0, 6000.0):
+        teoria = Ta + ((T0 - Ta) ** -0.25 + 6 * C * t / (4 * rho * c * a)) ** -4
+        filas += _rel(f"T a los {t:g} s", r.en((a / 2, a / 2, a / 2), t), teoria, 1e-3)
+    return filas

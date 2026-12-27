@@ -317,3 +317,9 @@ BIEN  Tubo con gradiente radial: esfuerzos térmicos de Timoshenko (2 valores)
         circunferencial exterior       1.33645e+08  referencia  1.33033e+08
 BIEN  Placa bimetálica calentada (Timoshenko) (1 valores)
         flecha del extremo              0.00749822  referencia       0.0075
+BIEN  Convección natural: h según la diferencia de temperatura (2 valores)
+        T en la superficie                 224.549  referencia      224.549
+        T en la base                       229.549  referencia      229.549
+BIEN  Enfriamiento de un cubo pequeño por convección natural (2 valores)
+        T a los 2000 s                      92.358  referencia      92.3844
+        T a los 6000 s                      36.423  referencia      36.4316
