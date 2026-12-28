@@ -210,30 +210,40 @@ BIEN  Exacta: esfuerzo uniforme en malla irregular de tet4 (4 valores)
         sx mínimo y máximo[2]                    1  referencia            1
         otros esfuerzos                8.53712e-16  referencia            0
 BIEN  Exacta: esfuerzo uniforme en malla irregular de tet10 (4 valores)
-        error máximo de u              7.11508e-16  referencia            0
+        error máximo de u              4.74338e-16  referencia            0
         sx mínimo y máximo[1]                    1  referencia            1
         sx mínimo y máximo[2]                    1  referencia            1
-        otros esfuerzos                9.32911e-15  referencia            0
+        otros esfuerzos                 9.1364e-15  referencia            0
 BIEN  Exacta: esfuerzo uniforme en malla irregular de hex8 (4 valores)
-        error máximo de u              1.18585e-16  referencia            0
+        error máximo de u              2.37169e-16  referencia            0
         sx mínimo y máximo[1]                    1  referencia            1
         sx mínimo y máximo[2]                    1  referencia            1
-        otros esfuerzos                1.24761e-15  referencia            0
+        otros esfuerzos                1.31482e-15  referencia            0
 BIEN  Exacta: esfuerzo uniforme en malla irregular de hex20 (4 valores)
-        error máximo de u              5.92923e-16  referencia            0
+        error máximo de u               3.0832e-15  referencia            0
         sx mínimo y máximo[1]                    1  referencia            1
         sx mínimo y máximo[2]                    1  referencia            1
-        otros esfuerzos                6.98525e-15  referencia            0
+        otros esfuerzos                1.82343e-14  referencia            0
 BIEN  Exacta: esfuerzo uniforme en malla irregular de pri6 (4 valores)
         error máximo de u              1.18585e-16  referencia            0
         sx mínimo y máximo[1]                    1  referencia            1
         sx mínimo y máximo[2]                    1  referencia            1
-        otros esfuerzos                9.24917e-16  referencia            0
+        otros esfuerzos                1.10769e-15  referencia            0
 BIEN  Exacta: esfuerzo uniforme en malla irregular de pri15 (4 valores)
-        error máximo de u              2.13452e-15  referencia            0
+        error máximo de u               1.5416e-15  referencia            0
         sx mínimo y máximo[1]                    1  referencia            1
         sx mínimo y máximo[2]                    1  referencia            1
-        otros esfuerzos                 9.5592e-15  referencia            0
+        otros esfuerzos                8.19978e-15  referencia            0
+BIEN  Exacta: esfuerzo uniforme en malla irregular de pir5 (4 valores)
+        error máximo de u              3.55754e-16  referencia            0
+        sx mínimo y máximo[1]                    1  referencia            1
+        sx mínimo y máximo[2]                    1  referencia            1
+        otros esfuerzos                5.19181e-15  referencia            0
+BIEN  Exacta: esfuerzo uniforme en malla irregular de pir13 (4 valores)
+        error máximo de u              1.83806e-15  referencia            0
+        sx mínimo y máximo[1]                    1  referencia            1
+        sx mínimo y máximo[2]                    1  referencia            1
+        otros esfuerzos                1.98684e-14  referencia            0
 BIEN  Kattan 16.1 (enunciado): placa en tensión, un ladrillo (4 valores)
         u[1]                           7.14286e-06  referencia  7.14286e-06
         u[2]                          -1.07143e-06  referencia -1.07143e-06
@@ -252,15 +262,15 @@ BIEN  Lamé: tubo de pared gruesa con presión interior (hexaedros) (3 valores)
         von Mises exterior             2.98611e+07  referencia  2.96273e+07
 BIEN  Lamé: tubo girado 25° con apoyos sin fricción inclinados (tetraedros) (3 valores)
         u radial interior              4.76645e-05  referencia  4.76667e-05
-        s1 interior                    8.33257e+07  referencia  8.33333e+07
-        von Mises exterior             2.95862e+07  referencia  2.96273e+07
+        s1 interior                    8.33255e+07  referencia  8.33333e+07
+        von Mises exterior             2.95859e+07  referencia  2.96273e+07
 BIEN  Lamé: tubo casi incompresible, nu = 0.4999 (hexaedros lineales) (2 valores)
         u radial interior bbar         4.98827e-05  referencia  4.99992e-05
         u radial interior mejorada     4.99586e-05  referencia  4.99992e-05
 BIEN  NAFEMS LE10: placa gruesa elíptica con presión (1 valores)
-        sy en D                       -5.42011e+06  referencia    -5.38e+06
+        sy en D                       -5.41902e+06  referencia    -5.38e+06
 BIEN  Barra a torsión con momento en la cara (3 valores)
-        giro                            0.00264843  referencia   0.00264834
+        giro                            0.00264842  referencia   0.00264834
         momento de reacción                  -5000  referencia        -5000
         cortante máximo                2.53912e+07  referencia  2.54648e+07
 BIEN  Barra de dos materiales con las caras unidas (5 valores)
@@ -282,7 +292,7 @@ BIEN  Pared de dos materiales con convección en las dos caras (4 valores)
         flujo mínimo y máximo[1]                 1  referencia            1
         flujo mínimo y máximo[2]                 1  referencia            1
 BIEN  Tubo con temperaturas fijas en sus paredes (2 valores)
-        T en r = 0.14                      178.676  referencia      178.643
+        T en r = 0.14                      178.678  referencia      178.643
         calor total                        4532.51  referencia      4532.36
 BIEN  NAFEMS T4: conducción con convección en dos caras (1 valores)
         T en E                             18.2718  referencia         18.3
@@ -300,13 +310,13 @@ BIEN  Calor específico según la temperatura: se conserva la energía (1 valore
         T final                                250  referencia          250
 BIEN  Dilatación libre: se deforma sin esfuerzos (8 valores)
         ux hex8                             0.0026  referencia       0.0026
-        von Mises/(E a dT) hex8        7.71096e-15  referencia            0
+        von Mises/(E a dT) hex8        5.22081e-15  referencia            0
         ux hex20                            0.0026  referencia       0.0026
-        von Mises/(E a dT) hex20       3.02217e-14  referencia            0
+        von Mises/(E a dT) hex20        5.4076e-14  referencia            0
         ux tet4                             0.0026  referencia       0.0026
         von Mises/(E a dT) tet4        3.79358e-15  referencia            0
         ux tet10                            0.0026  referencia       0.0026
-        von Mises/(E a dT) tet10       2.27255e-14  referencia            0
+        von Mises/(E a dT) tet10       2.76996e-14  referencia            0
 BIEN  Barra empotrada en los extremos y calentada, con E según la temperatura (2 valores)
         sx[1]                                 -450  referencia         -450
         sx[2]                                 -450  referencia         -450
@@ -316,10 +326,67 @@ BIEN  Tubo con gradiente radial: esfuerzos térmicos de Timoshenko (2 valores)
         menor principal interior      -3.02407e+08  referencia -3.02947e+08
         circunferencial exterior       1.33645e+08  referencia  1.33033e+08
 BIEN  Placa bimetálica calentada (Timoshenko) (1 valores)
-        flecha del extremo              0.00749822  referencia       0.0075
+        flecha del extremo              0.00749906  referencia       0.0075
 BIEN  Convección natural: h según la diferencia de temperatura (2 valores)
         T en la superficie                 224.549  referencia      224.549
         T en la base                       229.549  referencia      229.549
 BIEN  Enfriamiento de un cubo pequeño por convección natural (2 valores)
         T a los 2000 s                      92.358  referencia      92.3844
         T a los 6000 s                      36.423  referencia      36.4316
+BIEN  Exacta: temperatura lineal y dilatación libre con malla ordenada junto a tetraedros (4 valores)
+        error máximo de T, orden 1     8.52651e-14  referencia            0
+        von Mises en dilatación libre, orden 1   5.63712e-15  referencia            0
+        error máximo de T, orden 2     5.68434e-13  referencia            0
+        von Mises en dilatación libre, orden 2   5.15703e-14  referencia            0
+BIEN  Exacta: temperatura lineal y dilatación libre con malla automática (4 valores)
+        error máximo de T, orden 1     8.52651e-14  referencia            0
+        von Mises en dilatación libre, orden 1   8.97326e-15  referencia            0
+        error máximo de T, orden 2     1.12266e-12  referencia            0
+        von Mises en dilatación libre, orden 2   1.42824e-13  referencia            0
+BIEN  Exacta: temperatura lineal y dilatación libre con barrido con prismas (4 valores)
+        error máximo de T, orden 1     8.52651e-14  referencia            0
+        von Mises en dilatación libre, orden 1   8.34497e-15  referencia            0
+        error máximo de T, orden 2     2.13163e-13  referencia            0
+        von Mises en dilatación libre, orden 2   6.43515e-14  referencia            0
+BIEN  Exacta: temperatura lineal y dilatación libre con tetraedros frontal y HXT (4 valores)
+        error máximo de T, orden 1     8.52651e-14  referencia            0
+        von Mises en dilatación libre, orden 1   8.31416e-15  referencia            0
+        error máximo de T, orden 2     3.12639e-13  referencia            0
+        von Mises en dilatación libre, orden 2   3.38397e-14  referencia            0
+BIEN  Exacta: temperatura lineal y dilatación libre con cuadriláteros en una cara (4 valores)
+        error máximo de T, orden 1     1.27898e-13  referencia            0
+        von Mises en dilatación libre, orden 1   5.14845e-15  referencia            0
+        error máximo de T, orden 2     1.84741e-13  referencia            0
+        von Mises en dilatación libre, orden 2    4.4058e-14  referencia            0
+BIEN  Exacta: temperatura lineal y dilatación libre con capas delgadas (4 valores)
+        error máximo de T, orden 1     6.25278e-13  referencia            0
+        von Mises en dilatación libre, orden 1   2.25383e-13  referencia            0
+        error máximo de T, orden 2     8.17835e-12  referencia            0
+        von Mises en dilatación libre, orden 2   5.05427e-12  referencia            0
+BIEN  Exacta: temperatura lineal y dilatación libre con tetraedros divididos en hexaedros (4 valores)
+        error máximo de T, orden 1     2.27374e-13  referencia            0
+        von Mises en dilatación libre, orden 1   1.26356e-14  referencia            0
+        error máximo de T, orden 2     5.25802e-13  referencia            0
+        von Mises en dilatación libre, orden 2    2.1664e-13  referencia            0
+BIEN  Exacta: temperatura lineal y dilatación libre con sólidos mallados por separado (4 valores)
+        error máximo de T, orden 1     1.42109e-13  referencia            0
+        von Mises en dilatación libre, orden 1   9.55233e-15  referencia            0
+        error máximo de T, orden 2     1.98952e-13  referencia            0
+        von Mises en dilatación libre, orden 2   9.35852e-14  referencia            0
+BIEN  Lamé: medio tubo con barrido recto (2 valores)
+        u radial interior              9.07912e-05  referencia  9.07937e-05
+        s1 interior                    1.66142e+07  referencia  1.66667e+07
+BIEN  Lamé: medio tubo con barrido que gira 180° (2 valores)
+        u radial interior               9.0792e-05  referencia  9.07937e-05
+        s1 interior                    1.66081e+07  referencia  1.66667e+07
+BIEN  Lamé: medio tubo con capas junto a la presión (2 valores)
+        u radial interior              9.07923e-05  referencia  9.07937e-05
+        s1 interior                    1.66832e+07  referencia  1.66667e+07
+BIEN  Lamé: medio tubo con malla automática (2 valores)
+        u radial interior              9.07923e-05  referencia  9.07937e-05
+        s1 interior                    1.65683e+07  referencia  1.66667e+07
+BIEN  Lamé: medio tubo con tetraedros divididos en hexaedros (2 valores)
+        u radial interior              9.08036e-05  referencia  9.07937e-05
+        s1 interior                    1.66937e+07  referencia  1.66667e+07
+BIEN  Malla concentrada hacia una cara que se calienta de golpe (1 valores)
+        T a 2 mm de la superficie          53.1262  referencia      53.2299

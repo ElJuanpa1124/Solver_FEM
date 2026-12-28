@@ -10,12 +10,14 @@ from dataclasses import dataclass
 from functools import cached_property
 
 import numpy as np
+from scipy.special import roots_jacobi
 
 _TRI = [(0, 0), (1, 0), (0, 1)]
 _CUA = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
 _TET = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
 _HEX = [(x, y, z) for z in (-1, 1) for x, y in _CUA]
 _PRI = [(x, y, z) for z in (-1, 1) for x, y in _TRI]
+_PIR = [*((x, y, 0) for x, y in _CUA), (0, 0, 1)]
 
 
 def _gauss(n):
@@ -46,6 +48,14 @@ def _prisma(nt, nz):
     return p, np.array([a * z for z in wz for a in wt])
 
 
+def _piramide(n):
+    """Regla de un cubo que se cierra hacia la punta: n puntos en cada dirección."""
+    (g, wg), (t, wt) = _gauss(n), roots_jacobi(n, 2, 0)
+    z = (1 + t) / 2
+    p = np.array([(a * (1 - c), b * (1 - c), c) for c in z for a in g for b in g])
+    return p, np.array([a * b * c / 8 for c in wt for a in wg for b in wg])
+
+
 def _tetraedro14():
     """Regla de 14 puntos, exacta hasta grado 5."""
     p, w = [], []
@@ -70,12 +80,20 @@ def _tetraedro():
     return p, np.full(4, 1 / 24)
 
 
+def _ampliar(p, exponentes):
+    """Agrega 1 - z a los puntos si los monomios lo usan, sin dejar que valga cero."""
+    if exponentes.shape[1] == p.shape[1]:
+        return p
+    u = 1 - p[:, 2:]
+    return np.hstack([p, np.where(np.abs(u) < 1e-9, 1e-9, u)])
+
+
 @dataclass(frozen=True)
 class Forma:
     nombre: str
     esquinas: tuple
     aristas: tuple  # pares de esquinas de cada nodo intermedio
-    exponentes: tuple
+    exponentes: tuple  # de x, y, z; un cuarto es el de 1 - z
     integracion: tuple
     muestreo: tuple  # puntos donde los esfuerzos son más precisos
     lineal: str  # elemento de primer orden con el que se extrapolan
@@ -91,7 +109,8 @@ class Forma:
         return np.linalg.inv(self._monomios(self.puntos))
 
     def _monomios(self, p):
-        return np.prod(p[:, None, :] ** np.array(self.exponentes)[None], axis=2)
+        ex = np.array(self.exponentes)
+        return np.prod(_ampliar(p, ex)[:, None, :] ** ex[None], axis=2)
 
     def N(self, p):
         """Funciones de forma (puntos, nodos)."""
@@ -99,12 +118,15 @@ class Forma:
 
     def dN(self, p):
         """Derivadas en coordenadas naturales (puntos, nodos, dirección)."""
-        p, ex = np.atleast_2d(np.asarray(p, float)), np.array(self.exponentes)
+        ex = np.array(self.exponentes)
+        p = _ampliar(np.atleast_2d(np.asarray(p, float)), ex)
         salida = []
         for d in range(ex.shape[1]):
             m = ex.copy()
-            m[:, d] = np.maximum(m[:, d] - 1, 0)
+            m[:, d] -= ex[:, d] != 0
             salida.append((ex[:, d] * np.prod(p[:, None, :] ** m[None], axis=2)) @ self._inversa)
+        if len(salida) == 4:  # la derivada de 1 - z respecto a z es -1
+            salida[2] = salida[2] - salida.pop()
         return np.stack(salida, -1)
 
     @cached_property
@@ -130,14 +152,20 @@ _SERENDIPITO = (
     (2, 1, 1), (1, 2, 1), (1, 1, 2),
 )  # fmt: skip
 _PRISMA2 = (*_CUADRATICO, (2, 0, 1), (1, 1, 1), (0, 2, 1), (1, 0, 2), (0, 1, 2))
+# La base cuadrada de una pirámide y sus caras triangulares solo empalman con los vecinos si se
+# agregan términos divididos entre 1 - z (Bedrosian, 1992).
+_PIRAMIDE1 = ((0, 0, 0, 0), (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 1, 0, -1))
+_PIRAMIDE2 = (*((*e, 0) for e in _CUADRATICO), (1, 1, 0, -1), (2, 1, 0, -1), (1, 2, 0, -1))
 
 _A_TET = ((0, 1), (1, 2), (0, 2), (0, 3), (2, 3), (1, 3))
 _A_HEX = ((0, 1), (0, 3), (0, 4), (1, 2), (1, 5), (2, 3), (2, 6), (3, 7), (4, 5), (4, 7), (5, 6), (6, 7))
 _A_PRI = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 4), (2, 5), (3, 4), (3, 5), (4, 5))
+_A_PIR = ((0, 1), (0, 3), (0, 4), (1, 2), (1, 4), (2, 3), (2, 4), (3, 4))
 # Esquinas de cada cara, con la normal hacia afuera.
 _C_TET = ((0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3))
 _C_HEX = ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))
 _C_PRI = ((0, 2, 1), (3, 4, 5), (0, 1, 4, 3), (1, 2, 5, 4), (2, 0, 3, 5))
+_C_PIR = ((0, 3, 2, 1), (0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4))
 
 _centro = (np.full((1, 3), 0.25), np.array([1 / 6]))
 
@@ -163,4 +191,6 @@ FORMAS = {
         "pri6", _PRI, (), (*_E3[1], (1, 0, 1), (0, 1, 1)), _prisma(3, 2), _prisma(3, 2), "pri6", _C_PRI
     ),
     "pri15": Forma("pri15", _PRI, _A_PRI, _PRISMA2, _prisma(6, 3), _prisma(3, 2), "pri6", _C_PRI),
+    "pir5": Forma("pir5", _PIR, (), _PIRAMIDE1, _piramide(2), _piramide(2), "pir5", _C_PIR),
+    "pir13": Forma("pir13", _PIR, _A_PIR, _PIRAMIDE2, _piramide(3), _piramide(2), "pir5", _C_PIR),
 }  # fmt: skip
