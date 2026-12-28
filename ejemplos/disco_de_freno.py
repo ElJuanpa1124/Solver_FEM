@@ -1,12 +1,12 @@
 """Disco que se calienta 10 s y los esfuerzos que deja la temperatura. Unidades SI y °C."""
 
-from estructural.geometria import ModeloSolido
+from myonx.geometria import SolidModel
 
 R, r, e = 0.14, 0.05, 0.012
 
-m = ModeloSolido()
-disco = m.cilindro((0, 0, 0), "z", R, e, angulo=90)
-m.restar(disco, m.cilindro((0, 0, -1), "z", r, 2))
+m = SolidModel()
+disco = m.cylinder((0, 0, 0), "z", R, e, angle=90)
+m.subtract(disco, m.cylinder((0, 0, -1), "z", r, 2))
 m.material(
     "fundicion",
     E=[(20, 120e9), (400, 105e9), (600, 85e9)],
@@ -18,21 +18,21 @@ m.material(
 )
 
 # ---- Análisis térmico: su malla, sus cargas y su cálculo ----
-m.analisis("termico")
-m.mallado(0.008)
+m.analysis("thermal")
+m.mesh_settings(0.008)
 # Las pastillas frotan las dos caras: el calor baja mientras el disco frena.
-planas = m.caras(normal="z")
-m.flujo_calor(planas, [(0, 1.5e6), (10, 0)])
-m.conveccion(m.caras(radio=R) + m.caras(radio=r), 60.0, 20.0)
-termico = m.resolver_transitorio(duracion=10, pasos=40, inicial=20.0)
-print(termico.resumen())
+planas = m.faces(normal="z")
+m.heat_flux(planas, [(0, 1.5e6), (10, 0)])
+m.convection(m.faces(radius=R) + m.faces(radius=r), 60.0, 20.0)
+termico = m.solve_transient(duration=10, steps=40, initial=20.0)
+print(termico.summary())
 
 # ---- Análisis estructural: su malla, sus apoyos, sus cargas y su cálculo ----
 # La malla es más fina; las temperaturas se interpolan.
-m.analisis("estructural")
-m.mallado(0.006)
-m.apoyo(m.caras(normal="x") + m.caras(normal="y"), "normal")
-m.apoyo(m.puntos(x="max", y="min", z="min"), "uz")
-m.aplicar_temperatura(termico, sin_esfuerzos=20.0, tiempo=5.0)
-resultado = m.resolver()
-print(resultado.resumen())
+m.analysis("structural")
+m.mesh_settings(0.006)
+m.support(m.faces(normal="x") + m.faces(normal="y"), "normal")
+m.support(m.points(x="max", y="min", z="min"), "uz")
+m.apply_temperature(termico, stress_free=20.0, time=5.0)
+resultado = m.solve()
+print(resultado.summary())
