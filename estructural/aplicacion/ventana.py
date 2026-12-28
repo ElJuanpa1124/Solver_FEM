@@ -2,23 +2,40 @@
 
 from __future__ import annotations
 
+import codecs
 import math
 import os
 import pickle
+import re
 import sys
 import tempfile
 import traceback
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QElapsedTimer, QEventLoop, QProcess, QProcessEnvironment, QSettings, QStandardPaths, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence, QOffscreenSurface, QOpenGLContext, QSurfaceFormat, QTextCursor
+from PySide6.QtCore import QElapsedTimer, QEventLoop, QProcess, QProcessEnvironment, QSettings, QStandardPaths, Qt, QTime, QTimer
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QIcon,
+    QKeySequence,
+    QOffscreenSurface,
+    QOpenGLContext,
+    QPixmap,
+    QSurfaceFormat,
+    QTextCharFormat,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QDockWidget,
     QFileDialog,
+    QFormLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -27,6 +44,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSlider,
+    QSplashScreen,
+    QTabBar,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -39,13 +58,28 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..errores import ErrorModelo
-from . import guion
+from . import catalogo, guion
 from .editor import Editor
 from .formulario import Comandos
 from .vista import DIMENSION, NOMBRES, NOMBRES_BARRAS, Vista
 
-TITULO = "Análisis estructural"
-ORDEN = {"geometria": "Geometría", "malla": "Malla", "resolver": "Resolver"}
+TITULO = "Myon-X"
+APARTADOS = {"geometria": "Geometría", "termico": "Térmico", "estructural": "Estructural"}
+ORDEN = {
+    ("geometria", ""): "Geometría", ("malla", ""): "Malla", ("resolver", ""): "Resolver todo",
+    ("malla", "termico"): "Malla térmica", ("malla", "estructural"): "Malla estructural",
+    ("resolver", "termico"): "Análisis térmico", ("resolver", "estructural"): "Análisis estructural",
+    ("temperaturas", "estructural"): "Temperaturas a la malla estructural",
+}  # fmt: skip
+# Color de cada renglón de Mensajes según lo que dice.
+COLORES = (
+    (re.compile(r"✗|^\s*(Error|Traceback)|Error\s*:"), "#b3261e"),
+    (re.compile(r"✓"), "#1c7a3d"),
+    (re.compile(r"^━"), "#1f5fa8"),
+    (re.compile(r"^◆"), "#a05a00"),
+    (re.compile(r"^Info\s*:"), "#7a8490"),
+)
+UNO = {3: "Cuerpo", 2: "Cara", 1: "Arista", 0: "Punto"}
 
 
 def _programa():
@@ -90,10 +124,14 @@ class Ventana(QMainWindow):
         super().__init__()
         self.archivo = None  # ruta del script guardado
         self.escena = {"modelos": [], "resultados": []}
+        self.apartado = "geometria"
+        self._vaciar()
         self._encuadrar = True
         self._temporal = tempfile.TemporaryDirectory(prefix="estructural-", ignore_cleanup_errors=True)
         self._proceso, self._modo, self._pendiente = None, None, None
+        self._avisados = []  # la selección que ya se contó en Mensajes
         self.fallos = 0
+        self._clase_vista = None  # clase del último resultado que se vio
         self._cual = 0  # modelo que se ve, si el script crea varios
         self._codigo_escena = None  # script con que se calculó la escena
         self._en_disco, self._salto = None, "\n"
@@ -132,7 +170,24 @@ class Ventana(QMainWindow):
     def _armar_modelo(self):
         self.arbol = QTreeWidget()
         self.arbol.setHeaderHidden(True)
-        self.arbol.itemClicked.connect(self._clic_modelo)
+        self.arbol.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.arbol.itemSelectionChanged.connect(self._eligio_en_arbol)
+        self.arbol.setToolTip("Clic en un cuerpo para verlo resaltado; con Ctrl o Mayús, varios")
+        self.filtro = QLineEdit(clearButtonEnabled=True)
+        self.filtro.setPlaceholderText("Filtrar cuerpos por nombre o material")
+        self.filtro.textChanged.connect(self._filtrar)
+        self.filtro.returnPressed.connect(self._elegir_filtrados)
+        self.todos = QPushButton("Elegir todos")
+        self.todos.setToolTip("Elige los cuerpos de la lista que pasan el filtro")
+        self.todos.clicked.connect(self._elegir_filtrados)
+        self.panel_modelo = QWidget()
+        c = QVBoxLayout(self.panel_modelo)
+        c.setContentsMargins(4, 4, 4, 4)
+        fila = QHBoxLayout()
+        fila.addWidget(self.filtro, 1)
+        fila.addWidget(self.todos)
+        c.addLayout(fila)
+        c.addWidget(self.arbol, 1)
 
     def _armar_vista(self):
         self.aviso = QLabel("El script cambió: calcula otra vez")
@@ -155,7 +210,9 @@ class Ventana(QMainWindow):
         self.tiempo = QLabel()
         self.rango_fijo = QCheckBox("Mismos colores en todo el tiempo")
         self.seleccionar = QComboBox()
-        self.seleccionar.addItems(["Caras", "Aristas", "Puntos"])
+        self.seleccionar.addItems(["Cuerpos", "Caras", "Aristas", "Puntos"])
+        self.seleccionar.setCurrentText("Caras")
+        self.seleccionar.setToolTip("Qué elige un clic en la vista")
         self.seleccionar.currentTextChanged.connect(self._modo_seleccion)
         self.limpiar = QPushButton("Quitar selección")
         self.limpiar.clicked.connect(lambda: (self.vista.elegir([]), self._selecciono()))
@@ -203,12 +260,20 @@ class Ventana(QMainWindow):
         self.setCorner(Qt.BottomRightCorner, Qt.RightDockWidgetArea)
         lado = QTabWidget()
         lado.addTab(self.comandos, "Comandos")
-        lado.addTab(self.arbol, "Modelo")
+        lado.addTab(self.panel_modelo, "Modelo")
         lado.addTab(self.tabla, "Parámetros")
+        consola = QWidget()
+        c = QHBoxLayout(consola)
+        c.setContentsMargins(0, 0, 0, 0)
+        c.addWidget(self.mensajes, 1)
+        borrar = QPushButton("Limpiar", maximumWidth=70)
+        borrar.setToolTip("Borra los mensajes anteriores")
+        borrar.clicked.connect(self.mensajes.clear)
+        c.addWidget(borrar, 0, Qt.AlignTop)
         for nombre, w, area, ancho in (
             ("Modelado", lado, Qt.LeftDockWidgetArea, 260),
             ("Script", self.editor, Qt.RightDockWidgetArea, 260),
-            ("Mensajes", self.mensajes, Qt.BottomDockWidgetArea, 0),
+            ("Mensajes", consola, Qt.BottomDockWidgetArea, 0),
         ):
             d = QDockWidget(nombre)
             d.setObjectName(nombre)
@@ -252,11 +317,12 @@ class Ventana(QMainWindow):
         accion(m, "Salir", None, self.close)
         self.herramientas.addSeparator()
         m = self.menuBar().addMenu("&Calcular")
-        self.calcular = [
-            accion(m, "Geometría", "F5", lambda: self.ejecutar("geometria"), True),
-            accion(m, "Malla", "F6", lambda: self.ejecutar("malla"), True),
-            accion(m, "Resolver", "F7", lambda: self.ejecutar("resolver"), True),
-        ]
+        accion(m, "Geometría", "F5", lambda: self.ejecutar("geometria"), True)
+        self.mallar = accion(m, "Malla", "F6", lambda: self.ejecutar("malla", self._que_analisis()), True)
+        self.resolver = accion(m, "Resolver", "F7", lambda: self.ejecutar("resolver", self._que_analisis()), True)
+        self.pasar = accion(m, "Pasar temperaturas a la malla estructural", "F8", self.pasar_temperaturas)
+        self.pasar.setToolTip("Interpola el resultado térmico en la malla estructural (F8)")
+        accion(m, "Resolver todo el script", "Shift+F7", lambda: self.ejecutar("resolver"))
         self.detener = accion(m, "Detener", "Esc", self.parar, True)
         self.detener.setEnabled(False)
         self.herramientas.addSeparator()
@@ -268,6 +334,27 @@ class Ventana(QMainWindow):
         m.addSeparator()
         for d in self.findChildren(QDockWidget):
             m.addAction(d.toggleViewAction())
+        accion(m, "Limpiar mensajes", None, self.mensajes.clear)
+        self.addToolBarBreak()
+        self.barra_apartados = self.addToolBar("Apartados")
+        self.barra_apartados.setObjectName("Apartados")
+        self.barra_apartados.setMovable(False)
+        self.pestanas = QTabBar(expanding=False, drawBase=False, usesScrollButtons=False)
+        self.pestanas.setStyleSheet(
+            "QTabBar::tab { padding: 6px 22px; font-size: 11pt; font-weight: bold; }"
+            "QTabBar::tab:selected { color: white; background: #2f6fb5; border-radius: 3px; }"
+        )
+        for k, nombre in APARTADOS.items():
+            self.pestanas.setTabData(self.pestanas.addTab(nombre), k)
+        self.pestanas.currentChanged.connect(lambda i: self.poner_apartado(self.pestanas.tabData(i)))
+        self.barra_apartados.addWidget(self.pestanas)
+        self.barra_apartados.addSeparator()
+        self.barra_apartados.addAction(self.pasar)
+        self.barra_apartados.widgetForAction(self.pasar).setStyleSheet(
+            "QToolButton { padding: 5px 12px; margin-left: 8px; border: 1px solid #b3541e; border-radius: 3px;"
+            " color: #b3541e; } QToolButton:hover { background: #fbeee6; }"
+            "QToolButton:disabled { color: #9aa5b1; border-color: #c5ccd4; }"
+        )
         m = self.menuBar().addMenu("A&yuda")
         accion(m, "Guía de uso", "F1", self._guia)
         accion(m, "Acerca de", None, self._acerca)
@@ -304,6 +391,11 @@ class Ventana(QMainWindow):
         self._titulo()
         self.mensajes.clear()
         self._encuadrar = True
+        self._vaciar()
+        v = guion.variable_del_modelo(codigo)
+        if v:
+            self.comandos.actualizar({}, codigo, *v)
+        self.poner_apartado("geometria")
         self.ejecutar("geometria")
 
     def nuevo(self, tipo):
@@ -393,7 +485,7 @@ class Ventana(QMainWindow):
     def _acerca(self):
         QMessageBox.about(
             self, TITULO,
-            f"Análisis estructural y térmico, versión {__version__}.\n\n"
+            f"{TITULO} {__version__}\nAnálisis estructural y térmico por elementos finitos.\n\n"
             "Usa Gmsh (GPL 2 o posterior), OpenCASCADE, VTK, PyVista y Qt.",
         )  # fmt: skip
 
@@ -425,10 +517,23 @@ class Ventana(QMainWindow):
         self._revisar_vigencia()
 
     def _vigente(self):
+        """Si la geometría que se ve es la del script."""
         return self._codigo_escena is None or self._codigo_escena == self.editor.codigo()
 
+    def _firma(self, codigo, apartado):
+        """De qué parte del script dependen la malla y los resultados de un análisis."""
+        modelos = self.escena["modelos"]
+        if apartado != "termico" or len(modelos) != 1:
+            return codigo  # con varios modelos, el apartado estructural de uno puede preparar el otro
+        return guion.sin_estructural(codigo, modelos[0]["variable"])
+
     def _revisar_vigencia(self):
-        self.aviso.setVisible(not self._vigente() and self._proceso is None)
+        dato = self.que.currentData()
+        if dato and dato[0] != "geometria":
+            vigente = self._ver_dato(dato)["firma"] == self._firma(self.editor.codigo(), dato[2])
+        else:
+            vigente = self._vigente()
+        self.aviso.setVisible(not vigente and self._proceso is None)
 
     def _cambio_parametro(self, fila, columna):
         p, texto = self._parametros[fila], self.tabla.item(fila, 1).text().strip()
@@ -440,14 +545,23 @@ class Ventana(QMainWindow):
             self.ejecutar("geometria")
 
     def _agregar(self, orden, lugar):
+        k, ap = self.comandos.comando, ""
+        if self.comandos.tipo == "solido":
+            ap = "geometria" if k and "geometria" in k.apartados else self.apartado
         try:
-            codigo, linea = guion.insertar(self.editor.codigo(), orden, lugar, self.comandos.modelo)
+            if lugar == "acoplar":
+                codigo, linea = guion.poner_temperatura(self.editor.codigo(), orden, self.comandos.modelo)
+            else:
+                codigo, linea = guion.insertar(self.editor.codigo(), orden, lugar, self.comandos.modelo, ap)
         except ErrorModelo as e:
             self.estado.setText(str(e))
             return
         self.editor.poner(codigo, linea)
         self.vista.elegir([])
-        self.ejecutar("resolver" if lugar == "final" else "geometria")
+        if lugar == "final":
+            self.ejecutar("resolver", self._que_analisis())
+        else:
+            self.ejecutar("geometria")
 
     def _modelo(self):
         m = self.escena["modelos"]
@@ -460,12 +574,14 @@ class Ventana(QMainWindow):
         else:
             variable, tipo = guion.variable_del_modelo(codigo) or ("m", self.comandos.tipo)
         self.comandos.actualizar(m or {}, codigo, variable, tipo)
+        self._poner_barras()
 
     # ---- ejecución --------------------------------------------------------------------------
-    def ejecutar(self, modo):
+    def ejecutar(self, modo, apartado=""):
+        """Corre el script. Sin apartado, llega hasta el final; con él, calcula solo ese análisis."""
         if self._proceso is not None:
             # Termina el cálculo anterior y empieza este al recibir su aviso.
-            self._pendiente = modo
+            self._pendiente = modo, apartado
             self._proceso.kill()
             return
         carpeta = Path(self._temporal.name)
@@ -481,15 +597,29 @@ class Ventana(QMainWindow):
         p.setProcessEnvironment(entorno)
         p.setWorkingDirectory(str(self._carpeta()))
         p.setProcessChannelMode(QProcess.MergedChannels)
-        p.readyRead.connect(lambda: self._escribir(bytes(p.readAll()).decode("utf-8", "replace")))
+        letras = codecs.getincrementaldecoder("utf-8")("replace")  # una letra puede llegar partida en dos envíos
+
+        def leer(fin=False):
+            texto = letras.decode(bytes(p.readAll()), fin)
+            self._texto_corrida += texto
+            self._escribir(texto)
+
+        p.readyRead.connect(leer)
+        p.leer = leer
         p.finished.connect(lambda codigo, estado: self._termino(p, salida))
         p.errorOccurred.connect(lambda e: self._no_arranco(p, e))
-        self._proceso, self._modo = p, modo
+        self._proceso, self._modo, self._texto_corrida = p, (modo, apartado), ""
+        self._reloj = QElapsedTimer()
+        self._reloj.start()
         self.editor.marcar_error(None)
-        self.mensajes.clear()
         self._ocupado(True)
-        self.estado.setText(f"{ORDEN[modo]}: calculando...")
-        p.start(programa, [*argumentos, "--trabajador", modo, str(copia), str(salida), str(original)])
+        self.estado.setText(f"{ORDEN[self._modo]}: calculando...")
+        self._renglon(f"━━ {ORDEN[self._modo]} · {QTime.currentTime().toString('HH:mm:ss')} ━━")
+        guardados = carpeta / "temperaturas"
+        p.start(
+            programa,
+            [*argumentos, "--trabajador", modo, str(copia), str(salida), str(original), apartado, str(guardados)],
+        )
         p.closeWriteChannel()  # un input() del script falla en lugar de esperar para siempre
 
     def _ocupado(self, si):
@@ -507,71 +637,241 @@ class Ventana(QMainWindow):
             self._proceso = None
             self._ocupado(False)
             self.estado.setText("No se pudo iniciar el cálculo")
-            self._escribir(f"No se pudo iniciar el cálculo: {p.errorString()}\n")
+            self._renglon(f"✗ No se pudo iniciar el cálculo: {p.errorString()}")
 
     def _escribir(self, texto):
-        c = self.mensajes.textCursor()
+        """Agrega texto a Mensajes, con el color de cada renglón. Sigue al final si ya se veía el final."""
+        barra = self.mensajes.verticalScrollBar()
+        abajo = barra.value() >= barra.maximum() - 2
+        c = QTextCursor(self.mensajes.document())
         c.movePosition(c.MoveOperation.End)
-        c.insertText(texto.replace("\r\n", "\n"))
-        self.mensajes.ensureCursorVisible()
+        c.beginEditBlock()
+        for parte in re.findall(r"[^\n]*\n|[^\n]+", texto.replace("\r\n", "\n").replace("\r", "\n")):
+            f = QTextCharFormat()
+            color = next((x for patron, x in COLORES if patron.search(parte)), None)
+            if color:
+                f.setForeground(QColor(color))
+            c.insertText(parte, f)
+        c.endEditBlock()
+        if abajo:
+            barra.setValue(barra.maximum())
+
+    def _renglon(self, texto):
+        """Agrega un renglón completo, aunque el anterior se haya quedado a medias."""
+        ultimo = self.mensajes.document().lastBlock().text()
+        self._escribir(("\n" if ultimo else "") + texto + "\n")
 
     def _termino(self, p, salida):
-        modo, self._proceso = self._modo, None
+        p.leer(True)
+        (modo, apartado), self._proceso = self._modo, None
         self._ocupado(False)
         p.deleteLater()
         if self._pendiente:
-            modo, self._pendiente = self._pendiente, None
-            self.ejecutar(modo)
+            pendiente, self._pendiente = self._pendiente, None
+            self._renglon("– Se deja para empezar otra vez")
+            self.ejecutar(*pendiente)
             return
         try:
             with open(salida, "rb") as f:
                 escena = pickle.load(f)
         except (OSError, EOFError, pickle.UnpicklingError):
-            self.estado.setText("Detenido" if p.property("parado") else "El cálculo se cerró por un fallo; revisa los mensajes")
+            parado = p.property("parado")
+            self._renglon("✗ Detenido" if parado else "✗ El cálculo se cerró por un fallo")
+            self.estado.setText("Detenido" if parado else "El cálculo se cerró por un fallo; revisa los mensajes")
             return
-        self._recibir(escena, modo)
+        self._recibir(escena, modo, apartado)
 
-    def _recibir(self, escena, modo):
-        error = escena["error"]
+    def _recibir(self, escena, modo, apartado):
+        error, orden = escena["error"], ORDEN[modo, apartado]
+        for r in escena["resultados"]:
+            if r["resumen"] not in self._texto_corrida and modo != "geometria" and not r.get("interpolada"):
+                self._renglon(f"{r['titulo']}\n{r['resumen']}")
+        tardo = f"{self._reloj.elapsed() / 1000:.1f} s"
+        self._renglon(f"✗ {orden}: no terminó ({tardo})" if error else f"✓ {orden}: listo ({tardo})")
         if error:
             self.editor.marcar_error(error["linea"])
             self.estado.setText(error["texto"].split("\n")[0])
         elif modo == "resolver" and not escena["resultados"]:
             self.estado.setText("El script no tiene ningún cálculo: agrega uno del grupo Resolver")
         else:
-            self.estado.setText(f"{ORDEN[modo]}: listo")
+            self.estado.setText(f"{orden}: listo")
         if error and not escena["modelos"]:
             return  # se queda la vista anterior
-        for r in escena["resultados"]:
-            if r["resumen"] not in self.mensajes.toPlainText():
-                self._escribir(f"\n{r['titulo']}\n{r['resumen']}\n")
         self.escena, self._codigo_escena = escena, self._codigo_corrida
         self._cual = 0
-        self.vista.seleccion = []
-        self.comandos.olvidar_seleccion()
-        self._revisar_vigencia()
+        self._olvidar_seleccion()
+        nuevos = self._guardar_calculado(escena, modo, apartado)
+        # Al calcular todo el script se pasa a la pestaña de lo último que salió.
+        if not apartado and modo != "geometria" and nuevos and not error:
+            self.poner_apartado(nuevos[-1])
         self._llenar_modelo()
         self._poner_comandos()
-        opciones, varios = [], len(escena["modelos"]) > 1
+        self._llenar_que("geometria" if error else modo)
+
+    def _vaciar(self):
+        """Olvida las mallas y resultados de cada análisis."""
+        self.hecho = {a: {"mallas": {}, "resultados": []} for a in ("termico", "estructural")}
+
+    def _guardar_calculado(self, escena, modo, apartado):
+        """Reparte entre los análisis lo que calculó esta corrida. Devuelve en cuáles hubo algo."""
+        partes = {"termico": [], "estructural": []}
+        for r in escena["resultados"]:
+            partes["termico" if r["clase"] == "termico" and not r.get("interpolada") else "estructural"].append(r)
+        ultimo = "termico" if partes["termico"] and not partes["estructural"] else "estructural"
+        nuevos = []
+        for a, h in self.hecho.items():
+            firma = self._firma(self._codigo_corrida, a)
+            mallas = {}
+            for k, m in enumerate(escena["modelos"]):
+                for clave, malla in m.get("mallas", {}).items():
+                    if (clave or apartado or ultimo) == a:
+                        mallas[k] = {**malla, "firma": firma}
+            # Sin apartados en el script, la malla de un modelo puede ser ya la del otro análisis.
+            for r in partes[a]:
+                if r["clase"] != "barras" and r["modelo"] is not None:
+                    mallas[r["modelo"]] = {**r["malla"], "firma": firma}
+            if mallas:
+                h["mallas"] = mallas
+            for r in partes[a]:
+                r["firma"] = firma
+            if modo == "temperaturas" and a == "estructural":
+                # Los esfuerzos calculados antes siguen a la vista, con su aviso si ya no valen.
+                partes[a] = [r for r in h["resultados"] if not r.get("interpolada")] + partes[a]
+            if partes[a]:
+                h["resultados"] = partes[a]
+            if mallas or partes[a]:
+                nuevos.append(a)
+        return nuevos
+
+    def _que_analisis(self):
+        """El análisis de la pestaña; vacío para todo el script (geometría o estructura de barras)."""
+        return "" if self.comandos.tipo == "barras" or self.apartado == "geometria" else self.apartado
+
+    def _propio(self):
+        """El análisis cuyas mallas y resultados se ven; una estructura de barras solo tiene uno."""
+        return "estructural" if self.comandos.tipo == "barras" else self.apartado
+
+    def _calculado(self):
+        return self.hecho.get(self._propio(), {"mallas": {}, "resultados": []})
+
+    def _ver_dato(self, dato):
+        clase, i, analisis = dato
+        return self.hecho[analisis]["mallas" if clase == "malla" else "resultados"][i]
+
+    def poner_apartado(self, apartado):
+        """Cambia de pestaña: sus comandos, su malla y sus resultados."""
+        i = list(APARTADOS).index(apartado)
+        if self.pestanas.currentIndex() != i:
+            self.pestanas.setCurrentIndex(i)  # vuelve a entrar aquí
+            return
+        cambia, self.apartado = self.apartado != apartado, apartado
+        if cambia:
+            self.comandos.poner_tipo(self.comandos.tipo, apartado)
+            self._olvidar_seleccion()
+            self._llenar_modelo()
+            self._llenar_que("resolver")
+        self._poner_barras()
+
+    def _poner_barras(self):
+        solido = self.comandos.tipo == "solido"
+        self.barra_apartados.setVisible(solido)
+        self.pasar.setEnabled(solido)
+        analisis = solido and self.apartado != "geometria"
+        self.mallar.setEnabled(analisis)
+        nombre = APARTADOS[self.apartado].lower()
+        self.mallar.setToolTip(
+            f"Genera la malla del análisis {nombre} (F6)" if analisis
+            else "Cada análisis tiene su malla: elige la pestaña Térmico o Estructural" if solido
+            else "Una estructura de barras no necesita malla"
+        )  # fmt: skip
+        self.resolver.setToolTip(f"Resuelve el análisis {nombre} (F7)" if analisis else "Resuelve todo el script (F7)")
+
+    def pasar_temperaturas(self):
+        """Pide qué temperaturas usar, escribe el paso en el script y las interpola en la malla estructural."""
+        codigo, m = self.editor.codigo(), self.comandos.modelo
+        termicos = dict(guion.resultados_termicos(codigo))
+        # También los que el script guarda en una lista o recibe de una función, si ya se calcularon.
+        for r in self.hecho["termico"]["resultados"]:
+            if r["con_nombre"]:
+                termicos.setdefault(r["titulo"], r["tiempos"] is not None)
+        termicos = list(termicos.items())
+        if not termicos:
+            QMessageBox.information(
+                self, TITULO,
+                "No encuentro un resultado térmico con nombre en el script. En la pestaña Térmico, agrega un cálculo del "
+                "grupo Resolver o, si el script ya tiene uno, resuélvelo primero.",
+            )  # fmt: skip
+            return
+        antes = guion.temperatura_actual(codigo, m)
+        d = QDialog(self)
+        d.setWindowTitle("Pasar temperaturas a la malla estructural")
+        f = QFormLayout(d)
+        fuente = QComboBox()
+        fuente.addItems([n for n, _ in termicos])
+        fuente.setCurrentText(antes.get("fuente", termicos[-1][0]))
+        tiempo = QLineEdit(antes.get("tiempo", ""))
+        tiempo.setPlaceholderText("Vacío: el último")
+        sin_esfuerzos = QLineEdit(antes.get("sin_esfuerzos", "20"))
+        f.addRow("Resultado térmico", fuente)
+        f.addRow("Instante", tiempo)
+        f.addRow("Temperatura sin esfuerzos", sin_esfuerzos)
+        fuente.currentTextChanged.connect(lambda n: f.setRowVisible(tiempo, dict(termicos).get(n, False)))
+        f.setRowVisible(tiempo, dict(termicos)[fuente.currentText()])
+        aviso = QLabel()
+        aviso.setStyleSheet("color: #b3261e;")
+        f.addRow(aviso)
+        botones = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        botones.button(QDialogButtonBox.Ok).setText("Interpolar")
+        botones.button(QDialogButtonBox.Cancel).setText("Cancelar")
+        f.addRow(botones)
+        botones.rejected.connect(d.reject)
+        comando = next(k for k in catalogo.SOLIDO if k.metodo == "aplicar_temperatura")
+
+        def aceptar():
+            t = tiempo.text() if dict(termicos)[fuente.currentText()] else ""
+            try:
+                orden = catalogo.escribir(comando, [fuente.currentText(), sin_esfuerzos.text(), t], m)
+                nuevo, linea = guion.poner_temperatura(self.editor.codigo(), orden, m)
+            except ErrorModelo as e:
+                aviso.setText(str(e))
+                return
+            if nuevo != self.editor.codigo():
+                self.editor.poner(nuevo, linea)
+            d.accept()
+            self.poner_apartado("estructural")
+            self.ejecutar("temperaturas", "estructural")
+
+        botones.accepted.connect(aceptar)
+        d.setAttribute(Qt.WA_DeleteOnClose)
+        self.dialogo = d
+        d.campos = {"fuente": fuente, "tiempo": tiempo, "sin_esfuerzos": sin_esfuerzos, "aceptar": aceptar}
+        d.open()
+
+    def _llenar_que(self, modo, elegir=None):
+        """Pone en la lista lo que se puede ver en esta pestaña y muestra lo que corresponde al modo."""
+        escena, hecho = self.escena, self._calculado()
+        opciones, varios, propio = [], len(escena["modelos"]) > 1, self._propio()
         for k, m in enumerate(escena["modelos"]):
             de = f" de {m['variable'] or k + 1}" if varios else ""
-            opciones.append((("Geometría" if m["tipo"] == "solido" else "Estructura") + de, "geometria", k))
-            if m.get("malla"):
-                opciones.append((f"Malla{de}", "malla", k))
-        opciones += [(f"Resultado: {r['titulo']}", "resultado", i) for i, r in enumerate(escena["resultados"])]
+            opciones.append((("Geometría" if m["tipo"] == "solido" else "Estructura") + de, "geometria", k, ""))
+            if k in hecho["mallas"]:
+                opciones.append((f"Malla{de}", "malla", k, propio))
+        opciones += [(f"Resultado: {r['titulo']}", "resultado", i, propio) for i, r in enumerate(hecho["resultados"])]
         self.que.blockSignals(True)
         self.que.clear()
         for texto, *dato in opciones:
             self.que.addItem(texto, dato)
         malla = next((k for k, o in enumerate(opciones) if o[1] == "malla"), 0)
-        ver = {"geometria": 0, "malla": malla, "resolver": len(opciones) - 1}[modo]
-        self.que.setCurrentIndex(0 if error else ver)
+        ver = {"geometria": 0, "malla": malla}.get(modo, len(opciones) - 1)
+        self.que.setCurrentIndex(next((k for k, o in enumerate(opciones) if list(o[1:]) == elegir), ver))
         self.que.blockSignals(False)
         self._ver()
 
     # ---- vista --------------------------------------------------------------------------------
     def _llenar_modelo(self):
+        self.arbol.blockSignals(True)
         self.arbol.clear()
+        self.arbol.blockSignals(False)
         m = self._modelo()
         if not m:
             return
@@ -586,27 +886,85 @@ class Ventana(QMainWindow):
             r.setExpanded(True)
 
         if m["tipo"] == "solido":
-            rama("Cuerpos", [(f"{c['variable'] or c['nombre']}  (volumen {c['volumen']:.5g})", None) for c in m["cuerpos"]])
-            rama("Materiales", [(n, None) for n in m["materiales"]])
-            rama("Apoyos y cargas", [
-                (f"{k['titulo']}: {k['zona']}", [(k["dim"], i) for i in k["ids"]]) for k in m["marcas"]
+            rama("Cuerpos", [
+                (f"{self._nombre_cuerpo(k)}  (volumen {c['volumen']:.5g}{', ' * bool(c['material'])}{c['material']})",
+                 [(3, k)])
+                for k, c in enumerate(m["cuerpos"])
             ])  # fmt: skip
-            if m.get("malla"):
-                q = m["calidad"]
+            rama("Materiales", [
+                (n, [(3, k) for k, c in enumerate(m["cuerpos"]) if n in c["material"].split(", ")])
+                for n in m["materiales"]
+            ])  # fmt: skip
+            rama("Apoyos y cargas", [
+                (f"{k['titulo']}: {k['zona']}", [(k["dim"], i) for i in k["ids"]]) for k in self._marcas(m)
+            ])  # fmt: skip
+            malla = self._calculado()["mallas"].get(self._cual)
+            if malla:
+                q = malla["calidad"]
                 rama("Malla", [
-                    (f"{q['elementos']} elementos, {len(m['malla']['puntos'])} nodos", None),
+                    (f"{q['elementos']} elementos, {len(malla['puntos'])} nodos", None),
                     (f"Calidad mínima {q['minima']:.2f}, media {q['media']:.2f}", None),
                 ])  # fmt: skip
         else:
             rama("Estructura", [(f"{len(m['puntos'])} nodos", None), (f"{len(m['elementos'])} elementos", None)])
             rama("Materiales", [(n, None) for n in m["materiales"]])
             rama("Secciones", [(n, None) for n in m["secciones"]])
+        self._filtrar()
 
-    def _clic_modelo(self, item, *_):
-        ids = item.data(0, Qt.UserRole)
+    def _marcas(self, m):
+        """Las cargas que cuentan en la pestaña que se ve."""
+        return [
+            k for k in m["marcas"] if self.apartado == "geometria" or (k["clase"] == "termica") == (self.apartado == "termico")
+        ]
+
+    def _nombre_cuerpo(self, k):
+        c = self._modelo()["cuerpos"][k]
+        return c["variable"] or c["nombre"]
+
+    def _rama_cuerpos(self):
+        m, r = self._modelo(), self.arbol.topLevelItem(0)
+        return [r.child(k) for k in range(r.childCount())] if m and m["tipo"] == "solido" and r else []
+
+    def _filtrar(self, *_):
+        """Deja en la lista los cuerpos cuyo nombre o material contiene el texto."""
+        texto = self.filtro.text().strip().lower()
+        for k, i in enumerate(self._rama_cuerpos()):
+            c = self._modelo()["cuerpos"][k]
+            i.setHidden(texto not in f"{self._nombre_cuerpo(k)} {c['nombre']} {c['material']}".lower())
+
+    def _elegir_filtrados(self):
+        self._elegir_ids([(3, k) for k, i in enumerate(self._rama_cuerpos()) if not i.isHidden()])
+
+    def _eligio_en_arbol(self):
+        """Resalta en la vista lo elegido por su nombre."""
+        ids = []
+        for i in self.arbol.selectedItems():
+            ids += [tuple(x) for x in i.data(0, Qt.UserRole) or ()]
+        if ids or any(d == 3 for d, _ in self.vista.seleccion):
+            self._elegir_ids(list(dict.fromkeys(ids)))
+
+    def _elegir_ids(self, ids):
+        self._ver_geometria()
         if ids:
-            self._ver_geometria()
-            self.vista.elegir([tuple(x) for x in ids])
+            self.seleccionar.setCurrentText(next(n for n, d in DIMENSION.items() if d == ids[-1][0]).capitalize())
+        self.vista.elegir(ids)
+        self._selecciono()
+
+    def _marcar_en_arbol(self):
+        """Pone en la lista los cuerpos elegidos en la vista."""
+        cuerpos = {k for d, k in self.vista.seleccion if d == 3}
+        self.arbol.blockSignals(True)
+        for k, i in enumerate(self._rama_cuerpos()):
+            i.setSelected(k in cuerpos)
+            if k in cuerpos:
+                self.arbol.scrollToItem(i)
+        self.arbol.blockSignals(False)
+
+    def _olvidar_seleccion(self):
+        self.vista.elegir([])
+        self._avisados = []
+        self.comandos.olvidar_seleccion()
+        self._marcar_en_arbol()
 
     def _mostrar(self, grupo, si):
         for w in grupo:
@@ -614,13 +972,19 @@ class Ventana(QMainWindow):
 
     def _ver(self, *_):
         dato = self.que.currentData()
-        clase, i = dato if dato else (None, None)
+        clase, i, analisis = dato if dato else (None, None, "")
         if clase in ("geometria", "malla") and i != self._cual:
-            self._cual = i
-            self.comandos.olvidar_seleccion()
+            propio, self._cual = self._propio(), i
+            self._olvidar_seleccion()
             self._llenar_modelo()
             self._poner_comandos()
-        r = self.escena["resultados"][i] if clase == "resultado" else None
+            if self._propio() != propio:
+                # De barras a sólido o al revés: cambian las pestañas y lo que hay en la lista.
+                if analisis and self.comandos.tipo == "solido":
+                    self.poner_apartado(analisis)
+                self._llenar_que("geometria", list(dato))
+                return
+        r = self._ver_dato(dato) if clase == "resultado" else None
         solido = r is not None and r["clase"] != "barras"
         self._mostrar(self._de_geometria, clase == "geometria" and self._modelo()["tipo"] == "solido")
         self._mostrar(self._de_resultado, solido)
@@ -636,7 +1000,9 @@ class Ventana(QMainWindow):
             self.campo.clear()
             for c in r["campos"]:
                 self.campo.addItem(nombres.get(c, c), c)
-            k = self.campo.findData(anterior)
+            # Se conserva el campo que se veía, salvo al pasar de temperaturas a esfuerzos.
+            k = self.campo.findData(anterior) if r["clase"] == self._clase_vista else 0
+            self._clase_vista = r["clase"]
             self.campo.setCurrentIndex(max(k, 0))
             if transitorio:
                 self.instante.setMaximum(len(r["tiempos"]) - 1)
@@ -650,17 +1016,21 @@ class Ventana(QMainWindow):
         if not dato:
             self.vista.limpiar()
             self.vista.render()
+            self._revisar_vigencia()
             return
-        clase, i = dato
+        clase = dato[0]
         encuadrar = self._encuadrar
         if clase == "geometria":
-            self.vista.mostrar_geometria(m, encuadrar)
+            ids = self.vista.seleccion
+            self.vista.mostrar_geometria({**m, "marcas": self._marcas(m)} if m["tipo"] == "solido" else m, encuadrar)
+            if ids:
+                self.vista.elegir(ids)
             vacio = not len(m["puntos"])
         elif clase == "malla":
-            self.vista.mostrar_malla(m["malla"], encuadrar)
+            self.vista.mostrar_malla(self._ver_dato(dato), encuadrar)
             vacio = False
         else:
-            r, vacio = self.escena["resultados"][i], False
+            r, vacio = self._ver_dato(dato), False
             self.posicion.setEnabled(self.corte.currentIndex() > 0)
             k = self.instante.value() if r["tiempos"] is not None else 0
             if r["tiempos"] is not None:
@@ -674,6 +1044,7 @@ class Ventana(QMainWindow):
                 r, campo, self._escala(r), k, self.bordes.isChecked(), corte, rango, encuadrar,
             )  # fmt: skip
         self._encuadrar = vacio  # el primer cuerpo se encuadra; después se respeta la cámara
+        self._revisar_vigencia()
 
     def _escala(self, r):
         self.escala.setEnabled(self.deformar.isChecked())
@@ -707,7 +1078,7 @@ class Ventana(QMainWindow):
 
     def _ver_geometria(self):
         for k in range(self.que.count()):
-            if list(self.que.itemData(k)) == ["geometria", self._cual]:
+            if list(self.que.itemData(k))[:2] == ["geometria", self._cual]:
                 self.que.setCurrentIndex(k)
 
     def _selecciono(self):
@@ -722,6 +1093,15 @@ class Ventana(QMainWindow):
             # Una selección del script solo junta elementos del mismo tipo: queda el último.
             self.vista.elegir([x for x in elegidos if x[0] == elegidos[-1][0]])
             elegidos = self.vista.seleccion
+        self._contar_seleccion()
+        self._marcar_en_arbol()
+        if any(d == 3 for d, _ in elegidos):
+            cuerpos = [m["cuerpos"][k] for _, k in elegidos]
+            self.comandos.poner_cuerpos([c["variable"] for c in cuerpos if c["variable"].isidentifier()])
+            nombres = ", ".join(self._nombre_cuerpo(k) for _, k in elegidos)
+            falta = "" if all(c["variable"].isidentifier() for c in cuerpos) else "   Sin variable propia en el script"
+            self.estado.setText(f"{nombres}   (volumen {sum(c['volumen'] for c in cuerpos):.5g}){falta}")
+            return
         textos = [m["expresiones"].get(x) for x in elegidos] if m else []
         if None in textos:
             self.estado.setText("Esa zona no se distingue de otra con un filtro; elígela con el script")
@@ -733,6 +1113,36 @@ class Ventana(QMainWindow):
             nombre = {2: "área", 1: "longitud"}.get(elegidos[0][0])
             fija = "   Depende de coordenadas fijas: revísala si cambias medidas." if "cerca=" in texto else ""
             self.estado.setText(texto + (f"   ({nombre} {medida:.5g})" if nombre else "") + fija)
+
+    def _contar_seleccion(self):
+        """Escribe en Mensajes qué se eligió y qué se quitó."""
+        ahora, antes = list(self.vista.seleccion), self._avisados
+        self._avisados = ahora
+        if antes and not ahora:
+            self._renglon("◆ Selección vacía")
+            return
+        nuevos, quitados = [x for x in ahora if x not in antes], [x for x in antes if x not in ahora]
+        for lista, uno in ((quitados, "fuera de la selección"), (nuevos, "en la selección")):
+            for x in lista[:10]:
+                self._renglon(f"◆ {self._describir(x)}: {uno}")
+            if len(lista) > 10:
+                self._renglon(f"◆ y {len(lista) - 10} más: {uno}")
+
+    def _describir(self, x):
+        (dim, i), m = x, self._modelo()
+        if dim == 3:
+            c = m["cuerpos"][i]
+            material = f", {c['material']}" if c["material"] else ""
+            return f"Cuerpo {self._nombre_cuerpo(i)} (volumen {c['volumen']:.5g}{material})"
+        nombre = {2: "área", 1: "longitud"}.get(dim)
+        if nombre:
+            datos = [f"{nombre} {m['medidas'].get(x, 0):.5g}"]
+        else:
+            datos = ["en " + ", ".join(f"{v:.5g}" for v in m["vertices"][i])]
+        if dim == 2:
+            de = [self._nombre_cuerpo(k) for k in self.vista.cuerpos_de(i)]
+            datos.append(("entre " if len(de) > 1 else "de ") + " y ".join(de))
+        return f"{UNO[dim]} {m['expresiones'].get(x, i)} ({', '.join(datos)})"
 
 
 def _probar(app, v, archivo, imagen):
@@ -791,7 +1201,13 @@ def main(argv=None):
     argv = sys.argv if argv is None else argv
     QApplication.setOrganizationName("estructural")
     QApplication.setApplicationName("estructural")
+    if os.name == "nt":
+        # Sin esto, la barra de tareas agrupa la ventana con Python y muestra su icono.
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MyonX")
     app = QApplication.instance() or QApplication(argv[:1])
+    app.setWindowIcon(QIcon(str(_recursos() / "recursos" / "logo.ico")))
     if not _opengl_sirve():
         # Sin esto, VTK cierra el programa de golpe. El OpenGL por software de Qt tampoco alcanza.
         texto = (
@@ -805,6 +1221,13 @@ def main(argv=None):
         else:
             QMessageBox.critical(None, TITULO, texto)
         return 1
+    portada = None
+    if argv[1:2] != ["--probar"]:
+        portada = QSplashScreen(
+            QPixmap(str(_recursos() / "recursos" / "portada.png")).scaledToWidth(700, Qt.SmoothTransformation)
+        )
+        portada.show()
+        app.processEvents()
     v = Ventana()
     sys.excepthook = v.fallo
     if argv[1:2] == ["--probar"]:
@@ -812,6 +1235,8 @@ def main(argv=None):
     if len(argv) > 1 and Path(argv[1]).is_file():
         v.abrir(argv[1])
     v.show()
+    if portada:
+        portada.finish(v)
     return app.exec()
 
 

@@ -12,6 +12,7 @@ from scipy.sparse.linalg import LinearOperator, cg, splu
 
 from .errores import ErrorModelo, ErrorPrecision, Mecanismo
 from .formas import FORMAS
+from .informe import Avance, informar
 from .malla import Malla
 from .propiedades import MaterialSolido  # noqa: F401  (se usa desde fuera)
 
@@ -373,7 +374,18 @@ def _iterativo(K, modos):
     )
     M = ml.aspreconditioner(cycle="V")
     P = LinearOperator(K.shape, M.matvec)
-    return lambda b: cg(K, b, rtol=1e-8, maxiter=300, M=P)[0]
+    avance = Avance()
+
+    def resolver(b):
+        vueltas, total = [0], np.linalg.norm(b)
+
+        def aviso(x):
+            vueltas[0] += 1
+            avance(lambda: f"  Iteración {vueltas[0]}: error {np.linalg.norm(b - K @ x) / total:.1e}")
+
+        return cg(K, b, rtol=1e-8, maxiter=300, M=P, callback=aviso)[0]
+
+    return resolver
 
 
 def _refinar(K, b, resolver):
@@ -407,6 +419,7 @@ def resolver(malla, materiales, restricciones, fuerzas, aceleracion=(0, 0, 0), f
     n = len(malla.nodos)
     Q, fijo, valor = restricciones.base()
     comprobar_apoyos(malla, Q, fijo)
+    informar(f"Rigidez: {malla.elementos} elementos, {3 * n} incógnitas, {int(fijo.sum())} fijas")
     K, f = ensamblar(malla, materiales, formulacion, aceleracion, T, T0)
     f = f + fuerzas
 
@@ -428,15 +441,18 @@ def resolver(malla, materiales, restricciones, fuerzas, aceleracion=(0, 0, 0), f
             R[:, [0, 1, 2], [0, 1, 2]] = 1
             R[:, 0, 4], R[:, 0, 5], R[:, 1, 3] = c[:, 2], -c[:, 1], -c[:, 2]
             R[:, 1, 5], R[:, 2, 3], R[:, 2, 4] = c[:, 0], c[:, 1], -c[:, 0]
+            informar("Solución por gradiente conjugado con multimalla")
             modos = (Q.transpose(0, 2, 1) @ R).reshape(-1, 6) * ~fijo[:, None]
             x, error = _refinar(Ks, b, _iterativo(Ks, modos))
         if metodo == "directo" or (metodo == "auto" and not error < 1e-6):
+            informar("Solución directa (LU)")
             x, error = _refinar(Ks, b, _directo(Ks))
         if not error < 1e-4:
             raise ErrorPrecision(
                 f"la solución no converge (error relativo estimado {error:.1e}). Suele pasar con piezas "
                 "muy esbeltas o rigideces muy distintas; revisa también las unidades"
             )
+        informar(f"Solución lista: error estimado {error:.1e}")
         u = u + np.where(fijo, 0.0, x)
     r = np.where(fijo, Kq @ u - fq, 0.0)
     return ResultadosSolido(

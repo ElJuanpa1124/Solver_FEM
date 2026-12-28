@@ -1,4 +1,7 @@
-# Solver_FEM
+# Myon-X
+
+<img src="recursos/portada.png" alt="Myon-X, Thermomechanical structural analysis" width="480">
+
 An open code FEM static strucutral software for student and research analisis
 
 Motor de análisis estático lineal con barras, vigas y sólidos 3D, y análisis térmico de sólidos, manejado con scripts de Python.
@@ -15,7 +18,9 @@ pytest
 `estructural-app` abre la ventana (`pip install -e ".[app]"`). En Windows, cada prueba de GitHub Actions deja el instalador en el archivo `instalador-windows`. La guía está en [docs/guia.md](docs/guia.md).
 
 - Todo lo que haces en la ventana escribe una línea en el script, así que el modelo siempre se puede repetir, editar y guardar.
-- Haz clic en caras, aristas o puntos de la vista 3D para usarlos en un comando.
+- Las pestañas Geometría, Térmico y Estructural separan el trabajo. Cada análisis tiene su malla, y un botón interpola las temperaturas en la malla estructural.
+- Haz clic en cuerpos, caras, aristas o puntos de la vista 3D para usarlos en un comando. El panel Modelo resalta un cuerpo por su nombre y filtra la lista.
+- Mensajes muestra en tiempo real cada comando, la salida de Gmsh y el avance de los cálculos.
 - La pestaña Parámetros muestra los números con nombre del script. Al cambiar uno, el modelo se rehace.
 - F5 dibuja la geometría, F6 la malla y F7 resuelve. Esc detiene el cálculo.
 - En los resultados, haz clic para leer un valor.
@@ -60,4 +65,4 @@ El mismo `ModeloSolido` calcula temperaturas y las pasa al análisis estructural
 - Las cargas térmicas pueden cambiar con el tiempo: una tabla `[(tiempo, valor), ...]` o una función del tiempo.
 - `h` también puede depender de la temperatura: `m.conveccion(caras, [(0, 5), (50, 12)], 20, segun="diferencia")`. Las opciones son la temperatura de la `"superficie"`, la de la `"pelicula"` (media entre superficie y fluido) y la `"diferencia"` entre ambas. Fuera de la tabla se usa el valor del extremo.
 - Tras un cambio brusco, un paso de tiempo muy corto para el tamaño de los elementos da temperaturas fuera del rango posible. El resultado lo avisa en `avisos` y en `resumen`.
-- La malla térmica y la estructural pueden ser distintas. Las temperaturas se toman por posición: si mueves un cuerpo, calcúlalas de nuevo. No hay radiación.
+- Con `m.analisis("termico")` y `m.analisis("estructural")`, cada análisis conserva sus ajustes de malla y su malla. Las temperaturas se toman por posición: si mueves un cuerpo, calcúlalas de nuevo. No hay radiación.

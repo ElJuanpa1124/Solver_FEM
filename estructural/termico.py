@@ -16,6 +16,7 @@ from scipy.spatial import cKDTree
 
 from .errores import ErrorModelo, ErrorPrecision
 from .formas import FORMAS
+from .informe import Avance, informar
 from .propiedades import Tabla
 from .solidos import _jacobiano, _lotes
 
@@ -340,7 +341,8 @@ def _newton(residuo, tangente, T, fijo, consejo, sistema=None):
     if not libre.any():
         return T, sistema
     r = residuo(T)
-    for _ in range(ITERACIONES):
+    avance = Avance()
+    for vuelta in range(1, ITERACIONES + 1):
         reciente = sistema is None
         if reciente:
             sistema = _Lineal(tangente(T), fijo, 1e-4)  # las iteraciones corrigen el resto
@@ -349,6 +351,7 @@ def _newton(residuo, tangente, T, fijo, consejo, sistema=None):
         norma, nueva = np.linalg.norm(r[libre]), T + d
         rn = residuo(nueva)
         nn = np.linalg.norm(rn[libre])
+        avance(lambda: f"  Iteración {vuelta}: cambio de temperatura {np.abs(d).max():.3g}")
         rapido = nn <= 0.2 * norma
         if np.abs(d).max() <= TOLERANCIA * escala and (reciente or rapido):
             return nueva, sistema
@@ -399,9 +402,11 @@ def permanente(pr: Problema):
     conocidas = [*valor[fijo], *(Ta() for Ta in pr.ambientes)]
     T = np.full(n, np.mean(conocidas))
 
+    informar(f"Régimen permanente: {pr.malla.elementos} elementos, {n} incógnitas, {int(fijo.sum())} fijas")
     red = _Red(pr.malla, pr.materiales)
     T = _Lineal(red.conduccion(T) + H0, fijo)(f0, valor, T)
     if not pr.lineal:
+        informar("Las propiedades o la convección cambian con la temperatura: se itera")
         consejo = "alguna cambia muy de golpe con la temperatura: suaviza su tabla"
         consejo += "" if pr.peliculas else " o usa una malla más fina"
 
@@ -419,6 +424,7 @@ def permanente(pr: Problema):
             if not pr.peliculas:
                 raise
             # Pasa poco a poco del coeficiente de referencia, con el que siempre hay sujeción, al real.
+            informar("No converge directo; se acerca por partes al coeficiente de convección real")
             T = inicio
             for parte in (*0.4 ** np.arange(12), 0.0):
                 T = resolver(T, parte)
@@ -446,6 +452,11 @@ def transitorio(pr: Problema, inicial, duracion, pasos, metodo="euler", guardar=
     consejo = "usa pasos de tiempo menores o tablas más suaves"
     if lineal:
         K, C = red.conduccion(T), red.capacidad(T)
+    informar(
+        f"Régimen transitorio: {pr.malla.elementos} elementos, {len(T)} incógnitas, {pasos} pasos de {dt:.4g} ({metodo})"
+        + ("" if lineal else "; itera en cada paso porque algo cambia con la temperatura")
+    )
+    avance = Avance()
     guardados = {0: (T.copy(), np.zeros(len(T)))}
     sistema, clave = None, None
 
@@ -478,6 +489,9 @@ def transitorio(pr: Problema, inicial, duracion, pasos, metodo="euler", guardar=
             )
         pel.revisar(T)
         limites.revisar(T, tiempos[i - 1], tiempos[i])
+        avance(
+            lambda i=i, T=T: f"  Paso {i} de {pasos}: t = {tiempos[i]:.4g}, T de {T.min():.5g} a {T.max():.5g}", i == pasos
+        )
         if T.max() > pico[0]:
             pico = float(T.max()), float(tiempos[i])
         if i % guardar == 0 or i == pasos:
@@ -548,6 +562,10 @@ class ResultadosTermicos:
         self.es_transitorio = es_transitorio
         self._problema = problema
         self.pico, self.avisos = None, []
+
+    def __getstate__(self):
+        # Las cargas pueden ser funciones del script, que no se pueden guardar y ya no hacen falta.
+        return {**self.__dict__, "_problema": None, "modelo": None}
 
     def temperatura(self, tiempo=None):
         """Temperatura de cada nodo. Interpola entre los instantes guardados; sin tiempo, el último."""

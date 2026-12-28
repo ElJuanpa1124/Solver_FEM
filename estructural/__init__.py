@@ -4,7 +4,7 @@ from .errores import ErrorModelo, ErrorPrecision, Mecanismo
 from .modelo import Modelo
 from .resultados import Resultados
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 __all__ = [
     "Modelo",
     "ModeloSolido",
