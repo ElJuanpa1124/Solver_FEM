@@ -296,11 +296,11 @@ def viga_articulada():
 
 def ejecutar():
     """Devuelve [(titulo, filas)] con todos los casos calculados."""
+    from .validacion_mallado import CASOS as MALLADO
     from .validacion_solidos import CASOS as SOLIDOS
-
     from .validacion_termica import CASOS as TERMICOS
 
-    return [(titulo, f()) for titulo, f in (*CASOS, *SOLIDOS, *TERMICOS)]
+    return [(titulo, f()) for titulo, f in (*CASOS, *SOLIDOS, *TERMICOS, *MALLADO)]
 
 
 def reporte(detalle=False):

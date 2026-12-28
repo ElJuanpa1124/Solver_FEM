@@ -13,16 +13,14 @@ import numpy as np
 
 from . import solidos, termico
 from .errores import ErrorModelo
-from .formas import FORMAS
 from .informe import informar
-from .malla import Bloque, Malla
+from .mallador import ALGORITMO_2D, ALGORITMO_3D, Ajustes, Mallador, avances, ensamblar
+from .piezas import Piezas
 from .propiedades import MaterialSolido, Pelicula, Serie
 
 EJES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
 GDL = ("ux", "uy", "uz")
 ANALISIS = ("termico", "estructural")
-# Número de tipo de Gmsh -> elemento propio
-TIPOS = {2: "tri3", 9: "tri6", 3: "cua4", 16: "cua8", 4: "tet4", 11: "tet10", 5: "hex8", 17: "hex20", 6: "pri6", 18: "pri15"}
 _contador = itertools.count(1)
 
 
@@ -150,9 +148,10 @@ class ModeloSolido:
         self._temperatura = None
         self._gravedad = np.zeros(3)
         self._limpiar_malla_opciones()
-        self._malla = None
+        self._malla = None  # la de todos los sólidos; None si falta alguno o cambió un ajuste
+        self._piezas, self._separados = Piezas(), frozenset()  # lo mallado, y qué volúmenes se pidieron aparte
         self._analisis = None  # análisis en curso; None antes de llamar a `analisis`
-        self._otros = {}  # {análisis: (ajustes de malla, malla)} de los que no están en curso
+        self._otros = {}  # {análisis: (ajustes, mallas)} de los que no están en curso
 
     def cerrar(self):
         """Libera la memoria de Gmsh. Los resultados ya calculados siguen siendo válidos."""
@@ -729,7 +728,7 @@ class ModeloSolido:
     # ---- control de la malla ------------------------------------------------------
     def _limpiar_malla_opciones(self):
         self._general = {"tamano": None, "orden": 2, "curvatura": 12, "minimo": None}
-        self._locales, self._divisiones, self._estructurados = [], [], []
+        self._locales, self._divisiones, self._metodos, self._formas_caras, self._capas = [], [], [], [], []
 
     def analisis(self, nombre):
         """Pasa al análisis "termico" o "estructural". Cada uno tiene su propia malla.
@@ -742,29 +741,32 @@ class ModeloSolido:
             raise ErrorModelo(f"analisis debe ser {' o '.join(repr(a) for a in ANALISIS)}")
         if nombre == self._analisis:
             return
-        actual = self._ajustes_malla(), self._malla
+        actual = self._ajustes_malla(), (self._malla, self._piezas, self._separados)
         if self._analisis is None:
             # Los dos parten de los ajustes comunes, y de la malla si ya estaba hecha.
             self._otros = {a: actual for a in ANALISIS}
         else:
             self._otros[self._analisis] = actual
         self._analisis = nombre
-        ajustes, self._malla = self._otros.pop(nombre)
-        self._general, self._locales, self._divisiones, self._estructurados = (copy.copy(x) for x in ajustes)
+        ajustes, (self._malla, self._piezas, self._separados) = self._otros.pop(nombre)
+        self._general, self._locales, self._divisiones, self._metodos, self._formas_caras, self._capas = (
+            copy.copy(x) for x in ajustes
+        )
 
     def _ajustes_malla(self):
-        return self._general, self._locales, self._divisiones, self._estructurados
+        return self._general, self._locales, self._divisiones, self._metodos, self._formas_caras, self._capas
 
     def _mallas(self):
         """{análisis: malla} de las que están hechas."""
-        r = {a: m for a, (_, m) in self._otros.items()}
+        r = {a: m for a, (_, (m, _, _)) in self._otros.items()}
         r[self._analisis] = self._malla
         return {a: m for a, m in r.items() if m is not None}
 
     def _olvidar_mallas(self):
         """La geometría cambió: ninguna malla sirve."""
-        self._malla = None
-        self._otros = {a: (ajustes, None) for a, (ajustes, _) in self._otros.items()}
+        nada = None, Piezas(), frozenset()
+        self._malla, self._piezas, self._separados = nada
+        self._otros = {a: (ajustes, nada) for a, (ajustes, _) in self._otros.items()}
 
     def mallado(self, tamano=None, orden=None, curvatura=None, minimo=None):
         """Ajustes generales de la malla.
@@ -789,9 +791,9 @@ class ModeloSolido:
         self._malla = None
 
     def reiniciar_malla(self):
-        """Borra todos los ajustes de malla y vuelve a los generales por defecto."""
+        """Borra las mallas y todos sus ajustes, y vuelve a los generales por defecto."""
         self._limpiar_malla_opciones()
-        self._malla = None
+        self._malla, self._piezas, self._separados = None, Piezas(), frozenset()
 
     def refinar(self, zona, tamano, alcance=None):
         """Usa elementos de `tamano` en una zona.
@@ -813,24 +815,111 @@ class ModeloSolido:
         self._locales.append((zona, tamano, 5 * tamano if alcance is None else alcance))
         self._malla = None
 
-    def dividir_aristas(self, aristas, n):
-        """Pone exactamente `n` elementos en cada arista."""
+    def dividir_aristas(self, aristas, n, progresion=1, hacia="extremos"):
+        """Pone exactamente `n` elementos en cada arista.
+
+        progresion: razón entre un elemento y el siguiente; mayor que 1 los concentra.
+        hacia: dónde se concentran: "extremos", "centro", o una selección de puntos, aristas o
+        caras a la que se acercan.
+        """
         self._ids(aristas, 1)
-        self._divisiones.append((aristas, self._cuenta(n)))
+        if isinstance(hacia, str):
+            if hacia not in ("extremos", "centro"):
+                raise ErrorModelo('hacia debe ser "extremos", "centro" o una selección')
+        else:
+            self._ids(hacia, 0, 1, 2)
+        self._divisiones.append((aristas, self._cuenta(n), _positivo("progresion", progresion), hacia))
         self._malla = None
 
-    def estructurar(self, cuerpo, nx, ny, nz, progresion=(1, 1, 1), hexaedros=True):
+    def estructurar(self, cuerpo, nx, ny, nz, progresion=(1, 1, 1), hexaedros=True, extremos=""):
         """Malla ordenada en un cuerpo de seis caras, rectas o curvas.
 
         nx, ny y nz son los elementos en la dirección más cercana a cada eje. La
-        `progresion` es la razón entre un elemento y el siguiente en cada dirección.
-        Un cuerpo más complejo se puede `partir` en bloques de seis caras. Llamarlo de
+        `progresion` es la razón entre un elemento y el siguiente en cada dirección. En las
+        direcciones de `extremos`, por ejemplo "xz", el tamaño crece desde los dos lados.
+        Con hexaedros=False cada hexaedro se parte en seis tetraedros. Un cuerpo más complejo se puede `partir` en bloques de seis caras. Llamarlo de
         nuevo reemplaza los ajustes del cuerpo.
         """
         n = tuple(self._cuenta(v) for v in (nx, ny, nz))
         p = tuple(_positivo("progresion", v) for v in progresion)
-        self._lista([cuerpo])
-        self._estructurados.append((cuerpo, n, p, hexaedros))
+        if len(p) != 3 or not set(extremos) <= set("xyz"):
+            raise ErrorModelo('progresion lleva tres números y extremos solo admite "x", "y" y "z"')
+        opciones = {"n": n, "progresion": p, "extremos": [e in extremos for e in "xyz"], "hexaedros": bool(hexaedros)}
+        self._metodo([cuerpo], "ordenada", opciones)
+
+    def _metodo(self, cuerpos, metodo, opciones):
+        """Cada cuerpo lleva un solo método: el último que se le dio."""
+        for c in self._lista(cuerpos) if cuerpos else [None]:
+            self._metodos = [m for m in self._metodos if c is not None and m[0] is not c]
+            self._metodos.append((c, metodo, opciones))
+        self._malla = None
+
+    def malla_automatica(self, *cuerpos, barrido=True):
+        """Malla cada cuerpo con hexaedros ordenados si su forma lo permite.
+
+        Prueba primero la malla ordenada, después el barrido (si `barrido` lo permite) y deja con
+        tetraedros los que no admiten ninguno. Las divisiones salen del tamaño de los elementos.
+        Sin cuerpos vale para todos.
+        """
+        self._metodo(cuerpos, "automatica", {"barrido": bool(barrido)})
+
+    def barrer(self, cuerpo, capas=None, desde=None, progresion=1, extremos=False, elementos="hexaedros"):
+        """Malla una cara del cuerpo y la repite por capas hasta la cara opuesta.
+
+        Sirve en placas con agujeros, perfiles, tubos y discos, y en tramos que giran alrededor de
+        un eje. `desde` es la cara de origen; sin ella se elige sola. Sin `capas`, su número sale
+        del tamaño de los elementos. Con elementos="prismas" la cara lleva triángulos.
+        """
+        if elementos not in ("hexaedros", "prismas"):
+            raise ErrorModelo('elementos debe ser "hexaedros" o "prismas"')
+        if desde is not None:
+            self._ids(desde, 2)
+        opciones = {
+            "capas": None if capas is None else self._cuenta(capas), "desde": desde,
+            "progresion": _positivo("progresion", progresion), "extremos": bool(extremos), "elementos": elementos,
+        }  # fmt: skip
+        self._metodo([cuerpo], "barrida", opciones)
+
+    def tetraedros(self, *cuerpos, algoritmo="delaunay"):
+        """Malla con tetraedros por el método "delaunay", "frontal" o "hxt". Sin cuerpos, en todos."""
+        if algoritmo not in ALGORITMO_3D:
+            raise ErrorModelo(f"algoritmo debe ser {', '.join(repr(a) for a in ALGORITMO_3D)}")
+        self._metodo(cuerpos, "tetraedros", {"algoritmo": algoritmo})
+
+    def dividir_en_hexaedros(self, *cuerpos):
+        """Malla con tetraedros y parte cada uno en cuatro hexaedros. Sirve en cualquier forma.
+
+        Los hexaedros quedan deformados: con el mismo número de nodos, los tetraedros cuadráticos
+        suelen dar mejores esfuerzos. Sin cuerpos vale para todos.
+        """
+        self._metodo(cuerpos, "hexaedros", {})
+
+    def forma_caras(self, caras, forma="cuadrilateros", algoritmo=None):
+        """Malla unas caras con "triangulos" o "cuadrilateros".
+
+        algoritmo: "delaunay", "frontal", "adaptado" o "cuadros"; sin él se elige solo. Un cuerpo de
+        tetraedros se une a los cuadriláteros con pirámides.
+        """
+        self._ids(caras, 2)
+        if forma not in ("triangulos", "cuadrilateros"):
+            raise ErrorModelo('forma debe ser "triangulos" o "cuadrilateros"')
+        if algoritmo is not None and algoritmo not in ALGORITMO_2D:
+            raise ErrorModelo(f"algoritmo debe ser {', '.join(repr(a) for a in ALGORITMO_2D)}")
+        self._formas_caras.append((caras, forma, algoritmo))
+        self._malla = None
+
+    def capas(self, caras, espesor, n=3, crecimiento=1.2, cuerpo=None):
+        """Pone `n` capas delgadas de elementos junto a unas caras, hacia adentro del cuerpo.
+
+        espesor: el de la primera capa, la que toca la superficie. crecimiento: razón entre una
+        capa y la que sigue hacia adentro. cuerpo: en cuál van, si dos comparten la cara.
+        """
+        self._ids(caras, 2)
+        if cuerpo is not None:
+            self._lista([cuerpo])
+        n = self._cuenta(n)
+        espesores = _positivo("espesor", espesor) * _positivo("crecimiento", crecimiento) ** np.arange(n)
+        self._capas.append((caras, cuerpo, espesores))
         self._malla = None
 
     @staticmethod
@@ -838,64 +927,6 @@ class ModeloSolido:
         if int(n) != n or n < 1:
             raise ErrorModelo("el número de divisiones debe ser un entero positivo")
         return int(n)
-
-    def _aplicar_estructura(self, i, n, progresion, hexaedros, hechas):
-        """Divide las aristas de un volumen de seis caras de cuatro lados."""
-        m = gmsh.model
-        caras = [t for _, t in m.getBoundary([(3, i)], False, False)]
-        lados = [[abs(t) for _, t in m.getBoundary([(2, f)], False, True)] for f in caras]
-        if len(caras) != 6 or any(len(set(x)) != 4 for x in lados):
-            raise ErrorModelo("estructurar necesita un cuerpo de seis caras con cuatro lados cada una")
-        # Las aristas opuestas en una cara llevan la misma división.
-        grupo = {a: a for x in lados for a in x}
-
-        def raiz(a):
-            while grupo[a] != a:
-                a = grupo[a]
-            return a
-
-        extremos = {a: [t for _, t in m.getBoundary([(1, a)], False, False)] for a in grupo}
-        vecina = {a: [] for a in grupo}
-        for x in lados:
-            for a in x:
-                b = next(b for b in x if b != a and not set(extremos[a]) & set(extremos[b]))
-                grupo[raiz(a)] = raiz(b)
-                # Van en el mismo sentido si un lado de la cara une sus inicios.
-                igual = any(set(extremos[c]) == {extremos[a][0], extremos[b][0]} for c in x)
-                vecina[a].append((b, 1 if igual else -1))
-        familias = {}
-        for a in grupo:
-            familias.setdefault(raiz(a), []).append(a)
-        if len(familias) != 3:
-            raise ErrorModelo("no se reconocen tres direcciones en el cuerpo")
-        cuerda = {}
-        for a in grupo:
-            p, q = (np.array(m.getValue(0, t, [])) for t in extremos[a])
-            cuerda[a] = q - p
-        # Asigna cada familia al eje que mejor coincide con sus aristas.
-        fam = list(familias.values())
-        peso = [np.mean([np.abs(cuerda[a]) / np.linalg.norm(cuerda[a]) for a in f], 0) for f in fam]
-        orden = max(itertools.permutations(range(3)), key=lambda o: sum(peso[k][o[k]] for k in range(3)))
-        for f, eje in zip(fam, orden):
-            sentido, pila = {f[0]: 1}, [f[0]]
-            while pila:
-                a = pila.pop()
-                for b, s in vecina[a]:
-                    if b not in sentido:
-                        sentido[b] = s * sentido[a]
-                        pila.append(b)
-            hacia = sum(sentido[a] * cuerda[a][eje] for a in f)
-            for a in f:
-                r = progresion[eje] if sentido[a] * hacia >= 0 else 1 / progresion[eje]
-                if a in hechas and (hechas[a][0] != n[eje] or not math.isclose(hechas[a][1], r)):
-                    raise ErrorModelo("dos cuerpos unidos piden divisiones distintas en la misma arista")
-                hechas[a] = (n[eje], r)
-                m.mesh.setTransfiniteCurve(a, n[eje] + 1, "Progression", r)
-        for f in caras:
-            m.mesh.setTransfiniteSurface(f)
-            if hexaedros:
-                m.mesh.setRecombine(2, f)
-        m.mesh.setTransfiniteVolume(i)
 
     def _campos(self, general):
         campo, usados = gmsh.model.mesh.field, []
@@ -950,68 +981,103 @@ class ModeloSolido:
         if usados:
             campo.setAsBackgroundMesh(nuevo("Min", {"FieldsList": usados}))
 
-    def mallar(self):
-        """Genera la malla con los ajustes actuales y la devuelve."""
+    def mallar(self, *cuerpos):
+        """Genera la malla con los ajustes actuales y la devuelve.
+
+        Con uno o más cuerpos malla solo esos, sin tocar la malla de los demás. Donde comparten una
+        cara con uno que ya tiene malla, usan sus mismos nodos. Sin cuerpos completa los que faltan:
+        los que se mallaron por separado conservan su malla.
+        """
         self._activar()
         inicio = time.perf_counter()
         vivos = set().union(*(c.ids for c in self.cuerpos), set())
         if not vivos:
             raise ErrorModelo("el modelo no tiene cuerpos")
+        pedidos = set().union(*(c.ids for c in self._lista(cuerpos)))
+        ajustes = self._ajustes_del_mallador(vivos)
+        mallador = Mallador(ajustes)
+        hechos = self._piezas.volumenes if pedidos else self._separados
+        previas = self._piezas.recortar(hechos & vivos - pedidos, mallador.topo)
+        faltan = (pedidos or vivos) - previas.volumenes
+        de = {"termico": " térmica", "estructural": " estructural"}.get(self._analisis, "")
+        listas = [(len(self._locales), "zonas refinadas"), (len(self._divisiones), "divisiones de aristas"),
+                  (len(self._metodos), "cuerpos con método propio"), (len(self._capas), "capas delgadas")]  # fmt: skip
+        solo = f" de {', '.join(c.nombre for c in self._lista(cuerpos))}" if pedidos else ""
+        informar(
+            f"Malla{de}{solo}: elementos de hasta {ajustes.general:.4g}, orden {ajustes.orden}"
+            + "".join(f", {n} {nombre}" for n, nombre in listas if n)
+        )
+        if not pedidos and previas.volumenes:
+            informar(f"Se conserva la malla de {len(previas.volumenes)} sólidos mallados por separado")
+        piezas = mallador.generar(faltan, previas) if faltan else previas
+        malla = ensamblar(piezas, mallador.topo, ajustes.orden)
+        self._piezas = piezas
+        self._separados = (self._separados | pedidos) & vivos
+        self._malla = malla if piezas.volumenes == vivos else None
+        q = malla.calidad
+        informar(
+            f"Malla{de} lista: {q['elementos']} elementos, {len(malla.nodos)} nodos, calidad mínima "
+            f"{q['minima']:.2f} y media {q['media']:.2f} ({time.perf_counter() - inicio:.1f} s)"
+        )
+        if self._malla is None:
+            informar(f"Faltan {len(vivos - piezas.volumenes)} sólidos por mallar; se completan antes de resolver")
+        return malla
+
+    def _ajustes_del_mallador(self, vivos):
+        """Traduce los ajustes a los números de volumen, cara y arista de Gmsh."""
         a, b = np.array([gmsh.model.occ.getBoundingBox(3, i) for i in vivos]).reshape(-1, 2, 3).transpose(1, 0, 2)
         g = self._general
         general = g["tamano"] or float(np.linalg.norm(b.max(0) - a.min(0))) / 10
-        gmsh.model.mesh.clear()
-        gmsh.model.mesh.removeConstraints()
-        for t in gmsh.model.mesh.field.list():
-            gmsh.model.mesh.field.remove(t)
-        opcion = gmsh.option.setNumber
-        opcion("Mesh.MeshSizeMax", general)
-        opcion("Mesh.MeshSizeMin", g["minimo"] or general / 200)
-        opcion("Mesh.MeshSizeExtendFromBoundary", 0 if self._locales else 1)
-        opcion("Mesh.MeshSizeFromPoints", 0)
-        opcion("Mesh.MeshSizeFromCurvature", g["curvatura"])
-        opcion("Mesh.SecondOrderIncomplete", 1)
-        # Con excepciones, un error deja a Gmsh bloqueado para siempre; se leen del registro.
-        opcion("General.AbortOnError", 0)
-        opcion("Mesh.HighOrderOptimize", 1 if g["orden"] == 2 else 0)
-        self._campos(general)
-        hechas = {}
-        estructura = {i: ajuste for c, *ajuste in self._estructurados for i in self._vivo(c).ids}
-        for i, ajuste in estructura.items():
-            self._aplicar_estructura(i, *ajuste, hechas)
-        for sel, n in self._divisiones:
+        r = Ajustes(general, g["minimo"] or general / 200, g["curvatura"], g["orden"], con_campos=bool(self._locales))
+        r.campos = lambda: self._campos(general)
+        for cuerpo, metodo, opciones in self._metodos:
+            o = dict(opciones)
+            if o.get("desde") is not None:
+                o["desde"] = self._ids(o["desde"], 2)
+            for i in vivos if cuerpo is None else self._vivo(cuerpo).ids:
+                r.metodos[i] = metodo, o
+        for sel, n, progresion, hacia in self._divisiones:
             for i in self._ids(sel, 1):
-                if i in hechas and hechas[i][0] != n:
-                    raise ErrorModelo("dividir_aristas contradice a estructurar en una arista")
-                if i not in hechas:
-                    gmsh.model.mesh.setTransfiniteCurve(i, n + 1)
-        de = {"termico": " térmica", "estructural": " estructural"}.get(self._analisis, "")
-        ajustes = [(len(self._locales), "zonas refinadas"), (len(self._divisiones), "divisiones de aristas"),
-                   (len(self._estructurados), "cuerpos con malla ordenada")]  # fmt: skip
-        informar(
-            f"Malla{de}: elementos de hasta {general:.4g}, orden {g['orden']}"
-            + "".join(f", {n} {nombre}" for n, nombre in ajustes if n)
-        )
-        gmsh.logger.start()
-        try:
-            gmsh.model.mesh.generate(3)
-            gmsh.model.mesh.setOrder(g["orden"])
-            errores = [t for t in gmsh.logger.get() if t.startswith("Error")]
-        except Exception as e:
-            errores = [str(e)]
-        finally:
-            gmsh.logger.stop()
-            opcion("General.AbortOnError", 2)
-        if errores:
-            raise ErrorModelo(f"no se pudo mallar ({errores[0]}). Prueba con otro tamaño de elemento")
-        self._malla = self._leer_malla(vivos)
-        self._malla.enderezar()
-        q = self._malla.calidad = self._medir_calidad()
-        informar(
-            f"Malla{de} lista: {q['elementos']} elementos, {len(self._malla.nodos)} nodos, calidad mínima "
-            f"{q['minima']:.2f} y media {q['media']:.2f} ({time.perf_counter() - inicio:.1f} s)"
-        )
-        return self._malla
+                r.divisiones[i] = self._division(i, n, progresion, hacia)
+        for sel, forma, algoritmo in self._formas_caras:
+            r.caras.update({i: (forma, algoritmo) for i in self._ids(sel, 2)})
+        for sel, cuerpo, espesores in self._capas:
+            caras = self._ids(sel, 2)
+            suyos = vivos if cuerpo is None else self._vivo(cuerpo).ids
+            volumenes = set()
+            for f in caras:
+                v = {i for i in gmsh.model.getAdjacencies(2, f)[0].tolist() if i in suyos}
+                if len(v) != 1:
+                    raise ErrorModelo(
+                        "una cara de las capas la comparten dos cuerpos; indica en cuál van con `cuerpo`" if v
+                        else "una cara de las capas no es del cuerpo indicado"
+                    )  # fmt: skip
+                volumenes |= v
+            r.capas.append((set(caras), volumenes, espesores))
+        return r
+
+    def _division(self, arista, n, progresion, hacia):
+        """Avance de los nodos de una arista, con los elementos más pequeños hacia donde se pidió."""
+        if progresion == 1 or hacia in ("extremos", "centro"):
+            return avances(n, progresion, hacia if isinstance(hacia, str) else "extremos")
+        (a,), (b,) = gmsh.model.getParametrizationBounds(1, arista)
+        puntas = np.array(gmsh.model.getValue(1, arista, [a, b])).reshape(-1, 3)
+        zona = self._ids(hacia, 0, 1, 2)
+        lejos = []
+        for x in puntas:
+            if hacia.dim == 0:
+                d = [np.linalg.norm(x - gmsh.model.getValue(0, i, [])) for i in zona]
+            else:
+                d = [gmsh.model.occ.getDistance(0, p, hacia.dim, i)[0] for i in zona for p in [self._punta(arista, x)]]
+            lejos.append(min(d))
+        if math.isclose(*lejos, rel_tol=1e-6, abs_tol=1e-12):
+            return avances(n, progresion, "extremos")
+        return avances(n, progresion, "inicio" if lejos[0] < lejos[1] else "fin")
+
+    @staticmethod
+    def _punta(arista, x):
+        extremos = [abs(t) for _, t in gmsh.model.getBoundary([(1, arista)], False, False)]
+        return min(extremos, key=lambda p: np.linalg.norm(x - gmsh.model.getValue(0, p, [])))
 
     @staticmethod
     def _vivo(cuerpo):
@@ -1022,44 +1088,6 @@ class ModeloSolido:
             )
         return cuerpo
 
-    def _leer_malla(self, vivos):
-        m = gmsh.model.mesh
-        etiquetas, xyz, _ = m.getNodes()
-        lugar = np.full(int(etiquetas.max()) + 1, -1)
-        bloques = []
-
-        def leer(dim, i):
-            for tipo, _, nodos in zip(*m.getElements(dim, i)):
-                if tipo not in TIPOS:
-                    nombre = m.getElementProperties(tipo)[0]
-                    raise ErrorModelo(
-                        f"la malla tiene elementos no admitidos ({nombre}). Pasa al unir un cuerpo de "
-                        "hexaedros con uno de tetraedros: estructura los dos o ninguno"
-                    )
-                yield TIPOS[tipo], nodos.astype(int).reshape(-1, len(FORMAS[TIPOS[tipo]].puntos))
-
-        for i in sorted(vivos):
-            nuevos = [Bloque(t, con, i) for t, con in leer(3, i)]
-            if not nuevos:
-                raise ErrorModelo("un cuerpo quedó sin malla. Prueba con otro tamaño de elemento")
-            bloques += nuevos
-        usados = np.unique(np.concatenate([b.con.ravel() for b in bloques]))
-        lugar[usados] = np.arange(len(usados))
-        orden = np.empty(int(etiquetas.max()) + 1, int)
-        orden[etiquetas.astype(int)] = np.arange(len(etiquetas))
-        for b in bloques:
-            b.con = lugar[b.con]
-        caras = {t: [(n, lugar[c]) for n, c in leer(2, t)] for _, t in gmsh.model.getEntities(2)}
-        aristas = {
-            t: lugar[np.unique(m.getNodes(1, t, True)[0]).astype(int)] for _, t in gmsh.model.getEntities(1)
-        }
-        vertices = {}
-        for _, t in gmsh.model.getEntities(0):
-            e = m.getNodes(0, t)[0]
-            if len(e) and lugar[int(e[0])] >= 0:
-                vertices[t] = int(lugar[int(e[0])])
-        return Malla(xyz.reshape(-1, 3)[orden[usados]], bloques, caras, aristas, vertices)
-
     @property
     def malla(self):
         """La malla actual. La genera si hace falta."""
@@ -1068,12 +1096,6 @@ class ModeloSolido:
     def calidad(self):
         """Calidad de los elementos: 1 es la forma ideal y 0 o menos es un elemento inválido."""
         return dict(self.malla.calidad)
-
-    @staticmethod
-    def _medir_calidad():
-        etiquetas = np.concatenate([np.concatenate(gmsh.model.mesh.getElements(3)[1])])
-        q = np.array(gmsh.model.mesh.getElementQualities(etiquetas, "minSICN"))
-        return {"minima": float(q.min()), "media": float(q.mean()), "malos": int((q < 0.1).sum()), "elementos": len(q)}
 
     # ---- materiales, apoyos y cargas ------------------------------------------------
     def material(

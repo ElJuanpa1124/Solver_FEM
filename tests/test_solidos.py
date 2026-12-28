@@ -182,13 +182,6 @@ def test_dividir_aristas(m):
     assert ((abs(n[:, 0]) < 1e-9) & (abs(n[:, 1]) < 1e-9)).sum() == 8
 
 
-def test_hexaedros_junto_a_tetraedros_se_avisa(m):
-    a, b = m.caja((0, 0, 0), (1, 1, 1)), m.caja((1, 0, 0), (1, 1, 1))
-    m.unir_caras(a, b), m.mallado(0.4), m.estructurar(a, 2, 2, 2)
-    with pytest.raises(ErrorModelo):
-        m.mallar()
-
-
 def test_estructurar_rechaza_formas_no_aptas(m):
     c = m.cilindro((0, 0, 0), "z", 1, 1)
     m.estructurar(c, 2, 2, 2)

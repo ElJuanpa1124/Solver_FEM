@@ -660,6 +660,8 @@ def _dentro(tipo, xi):
         return np.maximum.reduce([-x, -y, -z, x + y + z - 1])
     if tipo.startswith("hex"):
         return np.abs(xi).max(-1) - 1
+    if tipo.startswith("pir"):
+        return np.maximum.reduce([-z, np.abs(x) + z - 1, np.abs(y) + z - 1])
     return np.maximum.reduce([-x, -y, x + y - 1, (np.abs(z) - 1) / 2])
 
 
@@ -667,6 +669,9 @@ def _recortar(tipo, xi):
     """Lleva un punto natural al elemento, cerca de donde estaba."""
     if tipo.startswith("hex"):
         return np.clip(xi, -1, 1)
+    if tipo.startswith("pir"):
+        z = np.clip(xi[..., 2:], 0, 1)
+        return np.concatenate([np.clip(xi[..., :2], z - 1, 1 - z), z], -1)
     n = 3 if tipo.startswith("tet") else 2
     b = np.maximum(xi[..., :n], 0)
     b = b / np.maximum(b.sum(-1, keepdims=True), 1)

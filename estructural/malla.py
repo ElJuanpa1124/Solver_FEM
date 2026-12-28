@@ -10,12 +10,13 @@ from .errores import ErrorModelo
 from .formas import FORMAS
 
 
-TIPOS_VTK = {"tet4": 10, "tet10": 24, "hex8": 12, "hex20": 25, "pri6": 13, "pri15": 26}
+TIPOS_VTK = {"tet4": 10, "tet10": 24, "hex8": 12, "hex20": 25, "pri6": 13, "pri15": 26, "pir5": 14, "pir13": 27}
 # VTK ordena distinto algunos nodos intermedios.
 ORDEN_VTK = {
     "tet10": [0, 1, 2, 3, 4, 5, 6, 7, 9, 8],
     "hex20": [*range(8), 8, 11, 13, 9, 16, 18, 19, 17, 10, 12, 14, 15],
     "pri15": [*range(6), 6, 9, 7, 12, 14, 13, 8, 10, 11],
+    "pir13": [*range(5), 5, 8, 10, 6, 7, 9, 11, 12],
 }
 
 

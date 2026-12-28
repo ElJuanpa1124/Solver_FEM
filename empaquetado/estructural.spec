@@ -10,7 +10,7 @@ from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 raiz = os.path.dirname(SPECPATH)
 # Los modelos son scripts del usuario: PyInstaller no puede ver qué módulos importan.
 modulos = ["csv", "dataclasses", "datetime", "itertools", "json", "random", "statistics"]
-modulos += ["estructural." + m for m in ("geometria", "validacion_solidos", "validacion_termica")]
+modulos += ["estructural." + m for m in ("geometria", "validacion_solidos", "validacion_termica", "validacion_mallado")]
 modulos += ["estructural.aplicacion.trabajador", "gmsh", "pyamg"]
 # La biblioteca de Gmsh no está junto a gmsh.py sino en la carpeta lib (Lib en Windows).
 base = Path(sysconfig.get_path("data"))

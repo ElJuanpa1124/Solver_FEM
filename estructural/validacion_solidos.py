@@ -66,12 +66,16 @@ def _tension(tipo):
     m = ModeloSolido()
     c = m.caja((0, 0, 0), (1.0, 0.6, 0.4))
     m.material("m", E, nu)
-    m.mallado(0.35, orden=1 if tipo in ("tet4", "hex8", "pri6") else 2)
-    if not tipo.startswith("tet"):
+    m.mallado(0.35, orden=1 if tipo in ("tet4", "hex8", "pri6", "pir5") else 2)
+    if tipo.startswith("pir"):  # hexaedros y tetraedros unidos por pirámides
+        m.estructurar(m.partir(c, (0.5, 0, 0), "x")[0], 2, 3, 2)
+    elif not tipo.startswith("tet"):
         m.estructurar(c, 3, 2, 2, hexaedros=tipo.startswith("hex"))
     malla = m.mallar()
     if tipo.startswith("pri"):
         malla = _en_prismas(m, c, tipo)
+    if tipo not in [b.tipo for b in malla.bloques]:
+        raise RuntimeError(f"la malla no tiene {tipo}")
     # Mueve los nodos interiores; los elementos cuadráticos siguen de lados rectos.
     x = malla.nodos.copy()
     lim = np.array([1.0, 0.6, 0.4])
@@ -113,7 +117,7 @@ def _en_prismas(m, c, tipo):
     return Malla(np.vstack([h.nodos, h.nodos[unicos].mean(1)]), [Bloque("pri15", np.hstack([p, medios]))])
 
 
-for _t in ("tet4", "tet10", "hex8", "hex20", "pri6", "pri15"):
+for _t in ("tet4", "tet10", "hex8", "hex20", "pri6", "pri15", "pir5", "pir13"):
     CASOS.append((f"Exacta: esfuerzo uniforme en malla irregular de {_t}", lambda t=_t: _tension(t)))
 
 
