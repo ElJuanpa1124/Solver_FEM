@@ -1,4 +1,4 @@
-﻿; Instalador de Windows. Uso, después de PyInstaller: iscc /DVersion=0.6.0 empaquetado\instalador.iss
+﻿; Instalador de Windows. Uso, después de PyInstaller: iscc /DVersion=0.6.1 empaquetado\instalador.iss
 ; Se instala para el usuario actual y no pide permisos de administrador.
 #ifndef Version
   #define Version "0.0.0"
@@ -18,7 +18,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
-OutputBaseFilename=instalar-myon-x
+OutputBaseFilename=Myon-X-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

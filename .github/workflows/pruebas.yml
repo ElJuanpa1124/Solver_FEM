@@ -62,7 +62,7 @@ jobs:
           $menu, $anterior = "$programas/Myon-X", "$programas/Análisis estructural"
           # La segunda vez actualiza: debe borrar las bibliotecas que ya no existen.
           foreach ($vez in 1, 2) {
-            $p = Start-Process dist/instalar-myon-x.exe -PassThru -Wait -ArgumentList `
+            $p = Start-Process dist/Myon-X-setup.exe -PassThru -Wait -ArgumentList `
               "/CURRENTUSER", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
             if ($p.ExitCode -ne 0) { throw "el instalador falló (código $($p.ExitCode))" }
             if ($vez -eq 1) {
@@ -87,8 +87,8 @@ jobs:
           if (Test-Path "$destino/myonx.exe") { throw "la desinstalación no borró el programa" }
       - uses: actions/upload-artifact@v7
         with:
-          name: instalador-windows
-          path: dist/instalar-myon-x.exe
+          name: windows-installer
+          path: dist/Myon-X-setup.exe
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         if: always()

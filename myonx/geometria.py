@@ -11,7 +11,6 @@ from pathlib import Path
 import gmsh
 import numpy as np
 
-from .conversion import Calidad, con_nombres_viejos
 from . import solidos, termico
 from .archivos import localizar
 from .errores import ModelError
@@ -52,7 +51,6 @@ def _positivo(name, v):
     return float(v)
 
 
-@con_nombres_viejos
 class Body:
     """Reference to a body. It stays valid after splitting, uniting or moving it."""
 
@@ -87,7 +85,6 @@ class Body:
         return self.model.edges(self, **filtros)
 
 
-@con_nombres_viejos
 class Selection:
     """Faces, edges or points that meet a condition.
 
@@ -131,7 +128,6 @@ class Selection:
         return sum(gmsh.model.occ.getMass(self.dim, i) for i in self.ids)
 
 
-@con_nombres_viejos
 class SolidModel:
     """3D solids: geometry, mesh, loads and linear static or thermal solution.
 
@@ -1134,7 +1130,7 @@ class SolidModel:
 
     def quality(self):
         """Element quality: 1 is the ideal shape and 0 or less is an invalid element."""
-        return Calidad(self.mesh.quality)
+        return dict(self.mesh.quality)
 
     # ---- materiales, apoyos y cargas ------------------------------------------------
     def material(
@@ -1467,7 +1463,6 @@ class SolidModel:
         return GeometryResults(self, r)
 
 
-@con_nombres_viejos
 class GeometryResults(solidos.SolidResults):
     """Results that can also be requested by face, edge, point or body."""
 

@@ -48,7 +48,7 @@ def kattan_5_1():
         *_filas("R1", r.reaction(1)[:2], [-5, 1.25], 5e-5),
         *_filas("R2", r.reaction(2)[1:2], [8.75], 5e-5),
         *_filas("stress", map(r.stress, (1, 2)), [5.8333e4, -1.5023e4], 0.5),
-        *_filas("esfuerzo3", [r.stress(3)], [-1.0516e5], 5),
+        *_filas("stress3", [r.stress(3)], [-1.0516e5], 5),
     ]
 
 

@@ -7,11 +7,9 @@ from pathlib import Path
 
 import numpy as np
 
-from .conversion import con_nombres_viejos
 from . import elements as el
 
 
-@con_nombres_viejos
 class FrameResults:
     """Displacements, reactions and internal forces of a solved model."""
 

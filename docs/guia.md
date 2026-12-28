@@ -2,7 +2,7 @@
 
 ## Installation
 
-1. Run `instalar-myon-x.exe`. It replaces the previous version. It installs for your user and does not ask for administrator rights.
+1. Run `Myon-X-setup.exe`. It replaces the previous version. It installs for your user and does not ask for administrator rights.
 2. Windows may warn that it does not recognize the program, because it is not signed. Choose **More info** and then **Run anyway**.
 3. Open **Myon-X** from the Start menu.
 
@@ -223,10 +223,6 @@ When you solve a saved script, Myon-X creates a folder next to it. For `bracket.
 
 `<name>` is the variable of the result in the script. Solving again replaces the files of that analysis; files you add to the folder are not touched. `files.json` is the list of those written by the program. **Solve > Open results folder** opens it. If the script has not been saved, these files are not written.
 
-## Scripts from version 0.5
-
-Commands used to be in Spanish. When you open one of those scripts, the program converts its commands to English and says so in Messages. The file does not change until you save it. Your variables and comments stay as they were. Other files of yours that import `estructural` keep working without changes.
-
 ## Running without the window
 
 `myonx.exe` runs a model in a console. It is in the installation folder:
@@ -242,7 +238,7 @@ If you updated from an early version, the folder may still be called `Analisis e
 - Only linear static structural analysis: no plasticity, large displacements, buckling or vibrations.
 - No contact with separation or friction.
 - No radiation.
-- It does not read thermal results from other programs.
+- It does not read thermal results from other programs, or scripts with the Spanish commands of version 0.5 and earlier.
 - If the conductivity or the film coefficient change enormously within a few degrees, the solution stops with an error.
 
 Always check the reactions and the order of magnitude with a hand calculation before using a result.

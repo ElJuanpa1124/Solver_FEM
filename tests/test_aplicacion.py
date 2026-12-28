@@ -13,7 +13,6 @@ from myonx.geometria import SolidModel
 from myonx.model import FrameModel
 
 EJEMPLOS = Path(__file__).parent.parent / "ejemplos"
-VIEJOS = Path(__file__).parent / "scripts_0_5"
 
 
 # ---- cambios al texto del script ------------------------------------------------------
@@ -750,19 +749,6 @@ def test_carpeta_de_resultados_y_archivo_termico(ventana, tmp_path):
     v.poner_apartado("geometria")
     v.pasar.trigger()
     assert campo(v, "Results file").text().endswith("thermal_thermal.myx")
-
-
-@pytest.mark.parametrize("nombre", ["disco_de_freno", "malla_por_metodos", "portico_3d"])
-def test_abre_scripts_de_la_version_en_espanol(ventana, tmp_path, nombre):
-    v = ventana
-    viejo = (VIEJOS / f"{nombre}.py").read_bytes()
-    ruta = tmp_path / "viejo.py"
-    ruta.write_bytes(viejo)
-    v.abrir(ruta), esperar(v)
-    assert v.escena["error"] is None, v.escena["error"]
-    assert "converted to English" in v.mensajes.toPlainText() and v.editor.document().isModified()
-    assert ruta.read_bytes() == viejo
-    assert v.guardar() and b"from myonx" in ruta.read_bytes()
 
 
 def test_descripciones_al_dejar_el_cursor(ventana):

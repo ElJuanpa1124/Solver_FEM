@@ -7,7 +7,7 @@ PASS  Kattan 5.1: plane truss (9 values)
         R2[1]                                 8.75  reference         8.75
         stress[1]                          58333.3  reference        58333
         stress[2]                         -15023.1  reference       -15023
-        esfuerzo3[1]                       -105162  reference      -105160
+        stress3[1]                         -105162  reference      -105160
 PASS  Kattan 5.2: plane truss with an inclined support (14 values)
         u2[1]                          0.000605253  reference    0.0006053
         u2[2]                          0.000158956  reference     0.000159
@@ -186,24 +186,24 @@ PASS  Kattan 15.1: plate with five linear tetrahedra (30 values)
         R2[1]                              30.7045  reference      30.7045
         R2[2]                             -4.02583  reference      -4.0258
         R2[3]                             -3.07765  reference      -3.0777
-        esfuerzo1[1]                       1472.79  reference       1472.8
-        esfuerzo1[2]                       3436.51  reference       3436.5
-        esfuerzo1[3]                       1472.79  reference       1472.8
-        esfuerzo1[4]                      -20.5179  reference        -20.5
-        esfuerzo1[5]                        8.9671  reference            9
-        esfuerzo1[6]                             0  reference            0
-        esfuerzo2[1]                       6.39222  reference          6.4
-        esfuerzo2[2]                       2769.42  reference       2769.4
-        esfuerzo2[3]                        710.23  reference        710.2
-        esfuerzo2[4]                      -12.8653  reference        -12.9
-        esfuerzo2[5]                       13.3633  reference         13.4
-        esfuerzo2[6]                      -70.3549  reference        -70.4
-        esfuerzo5[1]                       9.63597  reference          9.6
-        esfuerzo5[2]                       2794.07  reference       2794.1
-        esfuerzo5[3]                       794.483  reference        794.5
-        esfuerzo5[4]                   1.09463e-12  reference            0
-        esfuerzo5[5]                   1.36828e-13  reference            0
-        esfuerzo5[6]                       220.378  reference        220.4
+        stress1[1]                         1472.79  reference       1472.8
+        stress1[2]                         3436.51  reference       3436.5
+        stress1[3]                         1472.79  reference       1472.8
+        stress1[4]                        -20.5179  reference        -20.5
+        stress1[5]                          8.9671  reference            9
+        stress1[6]                               0  reference            0
+        stress2[1]                         6.39222  reference          6.4
+        stress2[2]                         2769.42  reference       2769.4
+        stress2[3]                          710.23  reference        710.2
+        stress2[4]                        -12.8653  reference        -12.9
+        stress2[5]                         13.3633  reference         13.4
+        stress2[6]                        -70.3549  reference        -70.4
+        stress5[1]                         9.63597  reference          9.6
+        stress5[2]                         2794.07  reference       2794.1
+        stress5[3]                         794.483  reference        794.5
+        stress5[4]                     1.09463e-12  reference            0
+        stress5[5]                     1.36828e-13  reference            0
+        stress5[6]                         220.378  reference        220.4
 PASS  Exact: uniform stress in an irregular mesh of tet4 (4 values)
         maximum error of u                       0  reference            0
         minimum and maximum sx[1]                1  reference            1
