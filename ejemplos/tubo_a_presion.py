@@ -1,6 +1,5 @@
 """Tubo grueso a presión y con la pared interior caliente. Unidades: N, mm, MPa y °C."""
 
-import math
 
 from estructural import ModeloSolido
 

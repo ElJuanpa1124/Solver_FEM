@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -61,12 +62,13 @@ from ..errores import ErrorModelo
 from . import catalogo, guion
 from .editor import Editor
 from .formulario import Comandos
-from .vista import DIMENSION, NOMBRES, NOMBRES_BARRAS, Vista
+from .vista import DIMENSION, NOMBRES, NOMBRES_BARRAS, Vista, sin_malla
 
 TITULO = "Myon-X"
 APARTADOS = {"geometria": "Geometría", "termico": "Térmico", "estructural": "Estructural"}
 ORDEN = {
     ("geometria", ""): "Geometría", ("malla", ""): "Malla", ("resolver", ""): "Resolver todo",
+    ("solidos", "termico"): "Malla térmica por sólidos", ("solidos", "estructural"): "Malla estructural por sólidos",
     ("malla", "termico"): "Malla térmica", ("malla", "estructural"): "Malla estructural",
     ("resolver", "termico"): "Análisis térmico", ("resolver", "estructural"): "Análisis estructural",
     ("temperaturas", "estructural"): "Temperaturas a la malla estructural",
@@ -79,6 +81,7 @@ COLORES = (
     (re.compile(r"^◆"), "#a05a00"),
     (re.compile(r"^Info\s*:"), "#7a8490"),
 )
+DE_MALLA = ("Malla", "Método de malla")  # grupos de comandos que cambian cómo se malla
 UNO = {3: "Cuerpo", 2: "Cara", 1: "Arista", 0: "Punto"}
 
 
@@ -119,6 +122,10 @@ def ejemplos():
     return sorted((_recursos() / "ejemplos").glob("*.py"))
 
 
+def _nombre(cuerpo):
+    return cuerpo["variable"] or cuerpo["nombre"]
+
+
 class Ventana(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -151,6 +158,7 @@ class Ventana(QMainWindow):
         self.comandos.pide_seleccion.connect(self._pide_seleccion)
         self.vista.elegido.connect(self._selecciono)
         self.vista.sonda.connect(self.estado.setText)
+        self.vista.pide_menu.connect(self._menu_de_la_vista)
         self.editor.textChanged.connect(self._cambio_texto)
         self.editor.modificationChanged.connect(self._titulo)
         self._ventana_guia = None
@@ -172,7 +180,11 @@ class Ventana(QMainWindow):
         self.arbol.setHeaderHidden(True)
         self.arbol.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.arbol.itemSelectionChanged.connect(self._eligio_en_arbol)
-        self.arbol.setToolTip("Clic en un cuerpo para verlo resaltado; con Ctrl o Mayús, varios")
+        self.arbol.setToolTip(
+            "Clic en un cuerpo para verlo resaltado; con Ctrl o Mayús, varios. Clic derecho para mallar solo esos"
+        )
+        self.arbol.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.arbol.customContextMenuRequested.connect(self._menu_del_arbol)
         self.filtro = QLineEdit(clearButtonEnabled=True)
         self.filtro.setPlaceholderText("Filtrar cuerpos por nombre o material")
         self.filtro.textChanged.connect(self._filtrar)
@@ -258,7 +270,7 @@ class Ventana(QMainWindow):
     def _armar_paneles(self):
         self.setCorner(Qt.BottomLeftCorner, Qt.LeftDockWidgetArea)
         self.setCorner(Qt.BottomRightCorner, Qt.RightDockWidgetArea)
-        lado = QTabWidget()
+        lado = self.lado = QTabWidget()
         lado.addTab(self.comandos, "Comandos")
         lado.addTab(self.panel_modelo, "Modelo")
         lado.addTab(self.tabla, "Parámetros")
@@ -558,6 +570,12 @@ class Ventana(QMainWindow):
             return
         self.editor.poner(codigo, linea)
         self.vista.elegir([])
+        aparte = guion.mallas_aparte(codigo, self.comandos.modelo, ap) if k and k.grupo in DE_MALLA else []
+        if aparte:
+            self._renglon(
+                f"◆ Conservan la malla que ya tenían: {', '.join(dict.fromkeys(s for s, _ in aparte))}. "
+                "Para usar el ajuste nuevo en uno, clic derecho y Mallar solo este sólido"
+            )
         if lugar == "final":
             self.ejecutar("resolver", self._que_analisis())
         else:
@@ -725,11 +743,11 @@ class Ventana(QMainWindow):
             for k, m in enumerate(escena["modelos"]):
                 for clave, malla in m.get("mallas", {}).items():
                     if (clave or apartado or ultimo) == a:
-                        mallas[k] = {**malla, "firma": firma}
+                        mallas[k] = {**malla, "firma": firma, "modelo": m}
             # Sin apartados en el script, la malla de un modelo puede ser ya la del otro análisis.
             for r in partes[a]:
                 if r["clase"] != "barras" and r["modelo"] is not None:
-                    mallas[r["modelo"]] = {**r["malla"], "firma": firma}
+                    mallas[r["modelo"]] = {**r["malla"], "firma": firma, "modelo": escena["modelos"][r["modelo"]]}
             if mallas:
                 h["mallas"] = mallas
             for r in partes[a]:
@@ -862,7 +880,7 @@ class Ventana(QMainWindow):
         for texto, *dato in opciones:
             self.que.addItem(texto, dato)
         malla = next((k for k, o in enumerate(opciones) if o[1] == "malla"), 0)
-        ver = {"geometria": 0, "malla": malla}.get(modo, len(opciones) - 1)
+        ver = {"geometria": 0, "malla": malla, "solidos": malla}.get(modo, len(opciones) - 1)
         self.que.setCurrentIndex(next((k for k, o in enumerate(opciones) if list(o[1:]) == elegir), ver))
         self.que.blockSignals(False)
         self._ver()
@@ -904,6 +922,7 @@ class Ventana(QMainWindow):
                 rama("Malla", [
                     (f"{q['elementos']} elementos, {len(malla['puntos'])} nodos", None),
                     (f"Calidad mínima {q['minima']:.2f}, media {q['media']:.2f}", None),
+                    *((f"Sin malla: {_nombre(malla['modelo']['cuerpos'][k])}", None) for k in sin_malla(malla)),
                 ])  # fmt: skip
         else:
             rama("Estructura", [(f"{len(m['puntos'])} nodos", None), (f"{len(m['elementos'])} elementos", None)])
@@ -918,8 +937,7 @@ class Ventana(QMainWindow):
         ]
 
     def _nombre_cuerpo(self, k):
-        c = self._modelo()["cuerpos"][k]
-        return c["variable"] or c["nombre"]
+        return _nombre(self._modelo()["cuerpos"][k])
 
     def _rama_cuerpos(self):
         m, r = self._modelo(), self.arbol.topLevelItem(0)
@@ -1065,6 +1083,100 @@ class Ventana(QMainWindow):
     def _ver_todo(self):
         self.vista.reset_camera()
         self.vista.render()
+
+    # ---- malla de unos sólidos --------------------------------------------------------------------
+    def _menu_de_la_vista(self, k, donde):
+        """Clic derecho en la vista: el cuerpo que hay ahí o, si está elegido, todos los elegidos."""
+        elegidos = [i for d, i in self.vista.seleccion if d == 3]
+        dato = self.que.currentData()
+        if not dato or dato[0] == "resultado" or self.comandos.tipo != "solido":
+            return
+        if dato[0] == "malla" and k is not None:
+            # La malla puede ser de antes de un cambio: se busca el mismo cuerpo en el modelo de ahora.
+            nombre = self._escrito(self._ver_dato(dato)["modelo"]["cuerpos"][k])
+            k = next((i for i, c in enumerate(self._modelo()["cuerpos"]) if self._escrito(c) == nombre), None)
+        ks = elegidos if k is None or k in elegidos else [k]
+        if ks:
+            self._abrir_menu(ks, donde)
+
+    def _menu_del_arbol(self, punto):
+        ks = [k for i in self.arbol.selectedItems() for d, k in i.data(0, Qt.UserRole) or () if d == 3]
+        if ks:
+            self._abrir_menu(list(dict.fromkeys(ks)), self.arbol.viewport().mapToGlobal(punto))
+
+    def _abrir_menu(self, ks, donde):
+        if not self._vigente():
+            self.estado.setText("El script cambió después de dibujar esta vista: presiona F5 y elige otra vez")
+            return
+        cuerpos = [self._modelo()["cuerpos"][k] for k in ks]
+        escritos = [self._escrito(c) for c in cuerpos]
+        menu = self.menu = QMenu(self)
+        menu.addSection(", ".join(_nombre(c) for c in cuerpos[:3]) + (f" y {len(ks) - 3} más" if len(ks) > 3 else ""))
+        este = "este sólido" if len(ks) == 1 else f"estos {len(ks)} sólidos"
+        analisis = [self.apartado] if self.apartado != "geometria" else ["termico", "estructural"]
+        for a in analisis:
+            de = f" (análisis {APARTADOS[a].lower()})" if len(analisis) > 1 else ""
+            menu.addAction(f"Mallar solo {este}{de}", lambda a=a: self.mallar_solidos(escritos, a))
+        for a in analisis:
+            hechos = {s for s, _ in guion.mallas_aparte(self.editor.codigo(), self.comandos.modelo, a)}
+            if hechos & set(escritos):
+                de = f" del análisis {APARTADOS[a].lower()}" if len(analisis) > 1 else ""
+                menu.addAction(f"Quitar su malla{de}", lambda a=a: self.quitar_malla(escritos, a))
+        if len(analisis) == 1:
+            menu.addSeparator()
+            con_nombre = all(c["variable"].isidentifier() for c in cuerpos)
+            tamano = next(c for c in catalogo.SOLIDO if c.metodo == "refinar")
+            menu.addAction("Tamaño de sus elementos...", lambda: self._abrir_comando(tamano, ks)).setEnabled(con_nombre)
+            metodos = menu.addMenu("Método de malla")
+            metodos.setEnabled(con_nombre)
+            for c in catalogo.SOLIDO:
+                # Los que piden un solo cuerpo no sirven para varios.
+                if c.grupo == "Método de malla" and (len(ks) == 1 or any(x.tipo == "cuerpos" for x in c.campos)):
+                    metodos.addAction(f"{c.titulo}...", lambda c=c: self._abrir_comando(c, ks))
+        self.vista.senalar(ks)
+        menu.aboutToHide.connect(lambda: self.vista.senalar([]))
+        menu.popup(donde)
+
+    def _escrito(self, cuerpo):
+        """Cómo se escribe un cuerpo en el script, aunque no tenga variable propia."""
+        return cuerpo["variable"] or f"{self.comandos.modelo}.cuerpos[{cuerpo['lugar']}]"
+
+    def _abrir_comando(self, comando, ks):
+        """Abre un formulario con esos cuerpos ya puestos."""
+        self.lado.setCurrentWidget(self.comandos)
+        self.comandos.elegir(comando)
+        self._elegir_ids([(3, k) for k in ks])
+        if comando.metodo == "refinar" and len(ks) == 1:
+            self.comandos.entradas[0].setText(self._nombre_cuerpo(ks[0]))  # el cuerpo entero, no solo sus caras
+
+    def mallar_solidos(self, escritos, apartado):
+        """Escribe en el script la malla de esos sólidos, con los ajustes que hay hasta ahora, y la genera."""
+        variable, codigo = self.comandos.modelo, self.editor.codigo()
+        try:
+            for s in escritos:
+                codigo = guion.quitar_malla(codigo, s, variable, apartado)
+            orden = f"{variable}.mallar({', '.join(escritos)})"
+            codigo, linea = guion.insertar(codigo, orden, "modelo", variable, apartado)
+        except ErrorModelo as e:
+            self.estado.setText(str(e))
+            return
+        self.editor.poner(codigo, linea)
+        self.poner_apartado(apartado)
+        self.ejecutar("solidos", apartado)
+
+    def quitar_malla(self, escritos, apartado):
+        """Quita del script la malla de esos sólidos; la de los demás se queda."""
+        variable, codigo = self.comandos.modelo, self.editor.codigo()
+        for s in escritos:
+            codigo = guion.quitar_malla(codigo, s, variable, apartado)
+        self.editor.poner(codigo)
+        self.poner_apartado(apartado)
+        if guion.mallas_aparte(codigo, variable, apartado):
+            self.ejecutar("solidos", apartado)
+        else:
+            self.hecho[apartado]["mallas"].pop(self._cual, None)
+            self._llenar_que("geometria")
+            self.ejecutar("geometria")
 
     # ---- selección -------------------------------------------------------------------------------
     def _modo_seleccion(self, texto):

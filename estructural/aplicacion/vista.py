@@ -35,6 +35,21 @@ def _rejilla(malla):
     return r
 
 
+def _por_celda(malla):
+    """El volumen de cada celda de `_rejilla`, que las junta por tipo."""
+    celdas = {}
+    for tipo, con, volumen in malla["bloques"]:
+        celdas.setdefault(tipo, []).append(np.full(len(con), volumen))
+    return np.concatenate([x for v in celdas.values() for x in v])
+
+
+def sin_malla(malla):
+    """Posición en su modelo de los cuerpos que no están en una malla."""
+    con = {volumen for _, _, volumen in malla["bloques"]}
+    cuerpos = malla["modelo"]["cuerpos"] if malla.get("modelo") else ()
+    return [k for k, c in enumerate(cuerpos) if not con & set(c["ids"])]
+
+
 def _lineas(puntos, pares):
     return pv.PolyData(np.asarray(puntos, float), lines=np.column_stack([np.full(len(pares), 2), pares]).ravel())
 
@@ -53,6 +68,7 @@ class Vista(QtInteractor):
 
     elegido = Signal()
     sonda = Signal(str)
+    pide_menu = Signal(object, object)  # cuerpo bajo el clic derecho (None si no hay) y punto de la pantalla
 
     def __init__(self, padre=None, **opciones):
         super().__init__(padre, auto_update=False, **opciones)
@@ -64,21 +80,26 @@ class Vista(QtInteractor):
         self._dibujo = None  # geometría que se puede elegir
         self._resultado = None
         self._presion = None
+        self._malla = None
         self._actores = {}
         self.talla = 1.0
 
     # ---- ratón ------------------------------------------------------------------
     def event(self, e):
-        # Un clic sin arrastrar elige; arrastrar gira la vista, como siempre.
-        if e.type() == QEvent.MouseButtonPress and e.button() == Qt.LeftButton:
-            self._presion = e.position()
-        elif e.type() == QEvent.MouseButtonRelease and e.button() == Qt.LeftButton and self._presion is not None:
-            d = e.position() - self._presion
-            self._presion = None
-            if abs(d.x()) + abs(d.y()) < 4:
+        # Un clic sin arrastrar elige, y con el botón derecho abre el menú; arrastrar gira o acerca, como siempre.
+        if e.type() == QEvent.MouseButtonPress:
+            self._presion = e.button(), e.position()
+        elif e.type() == QEvent.MouseButtonRelease and self._presion is not None:
+            (boton, punto), self._presion = self._presion, None
+            d = e.position() - punto
+            if boton == e.button() and abs(d.x()) + abs(d.y()) < 4:
                 r = super().event(e)
                 escala = self.devicePixelRatioF()
-                self.clic(e.position().x() * escala, self.render_window.GetSize()[1] - 1 - e.position().y() * escala)
+                p = e.position().x() * escala, self.render_window.GetSize()[1] - 1 - e.position().y() * escala
+                if boton == Qt.LeftButton:
+                    self.clic(*p)
+                elif boton == Qt.RightButton:
+                    self.pide_menu.emit(self.cuerpo_en(*p), e.globalPosition().toPoint())
                 return r
         return super().event(e)
 
@@ -147,6 +168,43 @@ class Vista(QtInteractor):
     def cuerpos_de(self, cara):
         return [k for k, c in enumerate(self._dibujo["cuerpos"]) if cara in c["caras"]]
 
+    def cuerpo_en(self, x, y):
+        """Posición en la lista del cuerpo que hay en un punto de la ventana, en la geometría o en la malla."""
+        g = self._dibujo or (self._malla or {}).get("modelo")
+        if not g:
+            return None
+        cercano = None  # (distancia al ojo, cuerpo)
+        if self._malla:
+            de = {i: k for k, c in enumerate(g["cuerpos"]) for i in c["ids"]}
+            celda, punto = self._tocar(x, y, self._actores["solido"])
+            if celda is not None:
+                volumen = self._actores["solido"].mapper.dataset.cell_data["volumen"][celda]
+                cercano = self._proyectar(punto[None])[1][0], de.get(int(volumen))
+        elif (elegido := self.renderer.actors.get("elegido3")) is not None:
+            # Los demás cuerpos se ven a través del elegido: si está bajo el clic, es el que cuenta.
+            elegido.SetPickable(True)
+            celda, _ = self._tocar(x, y, elegido)
+            elegido.SetPickable(False)
+            if celda is not None:
+                caras = elegido.mapper.dataset.cell_data["cara"]
+                return next(k for d, k in self.seleccion if d == 3 and caras[celda] in g["cuerpos"][k]["caras"])
+        caras = self._actores.get("caras")
+        celda, punto = self._tocar(x, y, caras) if caras is not None else (None, None)
+        if celda is not None:
+            fondo = self._proyectar(punto[None])[1][0]
+            if cercano is None or fondo < cercano[0]:
+                cara = int(caras.mapper.dataset.cell_data["cara"][celda])
+                faltan = sin_malla(self._malla) if self._malla else range(len(g["cuerpos"]))
+                return next((k for k in faltan if cara in g["cuerpos"][k]["caras"]), None)
+        return cercano[1] if cercano else None
+
+    def senalar(self, cuerpos):
+        """Resalta unos cuerpos mientras está abierto su menú, sin cambiar la selección."""
+        self.remove_actor("senalado", render=False)
+        if cuerpos and self._dibujo is not None:
+            self._resaltar(3, cuerpos, ELEGIDO, "senalado")
+        self.render()
+
     def _proyectar(self, puntos):
         """(píxeles, profundidad en unidades del modelo) de unos puntos."""
         c = self.renderer.GetActiveCamera()
@@ -164,7 +222,7 @@ class Vista(QtInteractor):
         self.scalar_bars.clear()
         for w in list(self.renderer.actors):
             self.remove_actor(w, render=False)
-        self._actores, self._dibujo, self._resultado = {}, None, None
+        self._actores, self._dibujo, self._malla, self._resultado = {}, None, None, None
 
     def mostrar_geometria(self, modelo, encuadrar=False):
         self.limpiar()
@@ -181,6 +239,7 @@ class Vista(QtInteractor):
                 if marca["dim"] == 2:
                     colores[np.isin(modelo["cara"], marca["ids"])] = pv.Color(MARCAS[marca["clase"]]).int_rgb
             caras.cell_data["color"] = colores
+            caras.cell_data["cara"] = modelo["cara"]
             self._actores["caras"] = self.add_mesh(
                 caras, scalars="color", rgb=True, smooth_shading=False, ambient=0.25, pickable=True, render=False,
                 name="caras",
@@ -197,7 +256,9 @@ class Vista(QtInteractor):
         if dim >= 2:
             if dim == 3:
                 ids = sorted({f for k in ids for f in g["cuerpos"][k]["caras"]})
-            d = pv.PolyData.from_regular_faces(g["puntos"], g["triangulos"][np.isin(g["cara"], ids)])
+            si = np.isin(g["cara"], ids)
+            d = pv.PolyData.from_regular_faces(g["puntos"], g["triangulos"][si])
+            d.cell_data["cara"] = g["cara"][si]
         elif dim == 1:
             d = _lineas(g["puntos"], g["segmentos"][np.isin(g["arista"], ids)])
         else:
@@ -256,7 +317,23 @@ class Vista(QtInteractor):
     # ---- malla --------------------------------------------------------------------
     def mostrar_malla(self, malla, encuadrar=False):
         self.limpiar()
-        self._agregar_solido(_rejilla(malla), dict(color="#cfd8e3"), None, True)
+        self._malla = malla
+        rejilla = _rejilla(malla)
+        rejilla.cell_data["volumen"] = _por_celda(malla)
+        self.talla = rejilla.length
+        self._actores["solido"] = self._agregar_solido(rejilla, dict(color="#cfd8e3"), None, True)
+        if faltan := sin_malla(self._malla):
+            # Los sólidos que faltan se ven a través, para saber dónde están.
+            g = malla["modelo"]
+            si = np.isin(g["cara"], sorted({f for k in faltan for f in g["cuerpos"][k]["caras"]}))
+            caras = pv.PolyData.from_regular_faces(g["puntos"], g["triangulos"][si])
+            caras.cell_data["cara"] = g["cara"][si]
+            self._actores["caras"] = self.add_mesh(
+                caras, color=SOLIDO, opacity=0.25, name="caras", render=False, reset_camera=False,
+            )  # fmt: skip
+            if len(g["segmentos"]):
+                lineas = _lineas(g["puntos"], g["segmentos"])
+                self.add_mesh(lineas, color=BORDE, line_width=1, opacity=0.5, name="aristas", render=False)
         self._terminar(encuadrar)
 
     def _agregar_solido(self, rejilla, opciones, corte, bordes):
@@ -270,7 +347,7 @@ class Vista(QtInteractor):
             rejilla = rejilla.clip(normal=eje, origin=origen, crinkle=bordes)
             if not rejilla.n_cells:
                 return None
-        cuadratica = bool(np.isin(rejilla.celltypes, [24, 25, 26]).any())
+        cuadratica = bool(np.isin(rejilla.celltypes, [24, 25, 26, 27]).any())
         s = rejilla.extract_surface(nonlinear_subdivision=1 if cuadratica else 0, algorithm="dataset_surface")
         a = self.add_mesh(s, smooth_shading=False, ambient=0.3, name="solido", render=False, **opciones)
         if bordes:

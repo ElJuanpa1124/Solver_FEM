@@ -31,6 +31,7 @@ El resto de la ventana:
 | F6 | Generar la malla del análisis de la pestaña |
 | F7 | Resolver el análisis de la pestaña; en Geometría, todo el script |
 | F8 | Pasar las temperaturas a la malla estructural |
+| Clic derecho en un sólido | Mallar solo ese sólido, cambiar su método o el tamaño de sus elementos |
 | Esc | Detener el cálculo |
 
 ## Primer modelo: una viga empotrada
@@ -41,7 +42,7 @@ El programa no tiene unidades propias: usa siempre un conjunto coherente. Por ej
 2. **Materiales > Definir un material**. E `200e3`, nu `0.3`.
 3. Cambia a la pestaña **Estructural**. **Apoyos y cargas > Apoyo**. Haz clic en la cara de un extremo y elige `"fijo"`.
 4. **Apoyos y cargas > Fuerza total**. Haz clic en la cara del otro extremo y escribe `0, 0, -1000`.
-5. **Malla > Hexaedros ordenados**. Divisiones `40`, `2` y `4`.
+5. **Método de malla > Hexaedros ordenados**. Divisiones `40`, `2` y `4`.
 6. **Resolver > Análisis estructural**.
 
 El desplazamiento vertical debe quedar cerca de 0.4 mm, el valor de la teoría de vigas: F L³ / (3 E I).
@@ -82,7 +83,36 @@ for i in range(6):
 
 - `mallado(tamano=5)` fija el tamaño general. El orden 2 (el normal) da mejores esfuerzos que el orden 1.
 - `refinar(zona, tamano=1)` usa elementos más pequeños en una cara, arista, punto o cuerpo.
-- `estructurar(cuerpo, 20, 4, 4)` crea hexaedros en un cuerpo de seis caras.
+- `dividir_aristas(aristas, 12, progresion=1.3)` pone 12 elementos en cada arista, cada uno 1.3 veces mayor que el anterior al alejarse de los extremos. Con `hacia="centro"` o `hacia=m.caras(x=0)` se concentran en otro lado.
+- `capas(caras, espesor=0.1, n=4, crecimiento=1.3)` pone elementos delgados junto a una superficie, hacia adentro. Sirve para un calentamiento brusco o un esfuerzo que cambia mucho cerca de la pared.
+- `forma_caras(caras, "cuadrilateros")` elige triángulos o cuadriláteros en unas caras.
+
+### Método de cada sólido
+
+Sin elegir nada, los sólidos se mallan con tetraedros. En **Método de malla** eliges otro para cada uno:
+
+| Método | Cuándo usarlo | En el script |
+|---|---|---|
+| Automática | Quieres hexaedros donde se pueda y tetraedros en lo demás | `malla_automatica()` |
+| Hexaedros ordenados | Cuerpos de seis caras de cuatro lados | `estructurar(cuerpo, 20, 4, 4, progresion=(1.2, 1, 1))` |
+| Barrido por capas | Una cara que se repite hasta la opuesta, recta o girando: placas con agujeros, tubos, discos | `barrer(cuerpo, capas=10)` |
+| Tetraedros | Cualquier forma. `"delaunay"` es el más resistente, `"frontal"` da elementos más parejos y `"hxt"` es el más rápido en mallas grandes | `tetraedros(cuerpo, algoritmo="hxt")` |
+| Hexaedros en cualquier forma | Avanzado: parte cada tetraedro en cuatro hexaedros, que quedan deformados. Suele dar mejor resultado dejar los tetraedros | `dividir_en_hexaedros(cuerpo)` |
+
+Donde un sólido de hexaedros está pegado a uno de tetraedros, el programa pone pirámides en el de tetraedros para que todos los nodos coincidan.
+
+### Mallar un solo sólido
+
+En **Térmico** o **Estructural**, haz clic derecho sobre un sólido, en la vista o en el panel **Modelo**, y elige **Mallar solo este sólido**. Si hay varios elegidos, se mallan todos ellos.
+
+- Los demás sólidos no se tocan: conservan su malla o se ven transparentes si aún no tienen.
+- En una cara pegada a un sólido que ya tiene malla, se usan sus mismos nodos. Por eso cuenta el orden: malla primero el más importante.
+- Un ajuste que agregues después no cambia los sólidos ya mallados así. Para usarlo, haz clic derecho y malla el sólido otra vez.
+- **Quitar su malla** la borra. **Malla** (F6) y **Resolver** (F7) completan los sólidos que falten.
+
+Cada uno queda en el script como `m.mallar(cuerpo)`. El ejemplo `malla por metodos`, en **Archivo > Ejemplos**, usa varios métodos en una pieza.
+
+### Saber si basta
 
 Para saber si la malla es suficiente, redúcela a la mitad y resuelve otra vez. Si el resultado cambia poco, basta. En una esquina entrante sin redondeo, el esfuerzo crece sin límite al refinar: agrega el redondeo real.
 

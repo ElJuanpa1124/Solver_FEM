@@ -147,6 +147,7 @@ class Comandos(QWidget):
             fila = e = QLineEdit(c.defecto)
             if c.tipo in ("opcion", "cuerpo", "material", "seccion"):
                 fila = e = QComboBox()
+                e.addItems([""] * (c.opcional and not c.opciones))
                 e.addItems(c.opciones or self._opciones(self.escena, c.tipo))
                 e.setEditable(True)
                 if c.defecto:
@@ -204,7 +205,7 @@ class Comandos(QWidget):
             self.poner_seleccion(" + ".join(f"{self.modelo}.{metodo}({v})" for v in variables))
             return
         for c, e in zip(campos, self.entradas):
-            if c.tipo == "cuerpo" and variables:
+            if c.tipo == "cuerpo" and variables and not c.opcional:
                 e.setCurrentText(variables[0])
                 variables = variables[1:]
             elif c.tipo == "cuerpos":

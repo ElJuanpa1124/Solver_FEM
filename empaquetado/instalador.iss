@@ -1,4 +1,4 @@
-﻿; Instalador de Windows. Uso, después de PyInstaller: iscc /DVersion=0.4.0 empaquetado\instalador.iss
+﻿; Instalador de Windows. Uso, después de PyInstaller: iscc /DVersion=0.5.0 empaquetado\instalador.iss
 ; Se instala para el usuario actual y no pide permisos de administrador.
 #ifndef Version
   #define Version "0.0.0"

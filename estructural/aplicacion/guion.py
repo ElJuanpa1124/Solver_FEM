@@ -150,6 +150,13 @@ def _llama(s, nombres):
     return any(_llama(n, nombres) for n in ast.iter_child_nodes(s))
 
 
+def _malla_aparte(s):
+    """Si lo único que calcula la sentencia es la malla de unos sólidos: `m.mallar(pieza)`."""
+    con_cuerpos = {n.func for n in ast.walk(s) if isinstance(n, ast.Call) and n.args}
+    llamadas = [n for n in ast.walk(s) if isinstance(n, ast.Attribute) and n.attr in CALCULO]
+    return bool(llamadas) and all(n.attr == "mallar" and n in con_cuerpos for n in llamadas)
+
+
 def _define(s, variable):
     """Si la sentencia asigna la variable, sin contar los bloques que tenga dentro."""
     destinos = s.targets if isinstance(s, ast.Assign) else [getattr(s, "target", None)]
@@ -248,7 +255,8 @@ def _en_apartado(codigo, lineas, bloque, desde, orden, lugar, variable, apartado
         i = propias[-1]
         inicio, fin = marcas[i][0] + 1, marcas[i + 1][0] if i + 1 < len(marcas) else len(bloque)
     if lugar != "final":
-        calculo = next((k for k in range(inicio, fin) if _llama(bloque[k], CALCULO)), None)
+        # Cada sólido mallado aparte usa los ajustes que tiene antes: lo nuevo va después de él.
+        calculo = next((k for k in range(inicio, fin) if _llama(bloque[k], CALCULO) and not _malla_aparte(bloque[k])), None)
         if calculo is not None:
             en = linea(calculo)
             while en > 0 and lineas[en - 1].lstrip().startswith("#"):
@@ -332,6 +340,42 @@ def poner_temperatura(codigo, orden, variable="m"):
     return insertar(codigo, orden, "acoplar", variable, "estructural")
 
 
+def mallas_aparte(codigo, variable="m", apartado=""):
+    """[(sólido, línea)] de cada sólido que el script malla aparte en ese análisis, en orden."""
+    return [(ast.get_source_segment(codigo, a), s.lineno) for s, c in _mallas_aparte(codigo, variable, apartado) for a in c.args]
+
+
+def _mallas_aparte(codigo, variable, apartado):
+    """[(sentencia, llamada)] de cada `m.mallar(...)` con sólidos del nivel del modelo."""
+    arbol = _arbol(codigo)
+    encontrado = _bloque_de(arbol.body, variable) if arbol else None
+    bloque, desde = encontrado or ([], 0)
+    marcas, r, actual = dict(_marcas(bloque, desde, variable)), [], ""
+    for k, s in enumerate(bloque[desde:], desde):
+        actual = marcas.get(k, actual)
+        c = s.value if isinstance(s, ast.Expr) else None
+        if (
+            isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "mallar" and c.args
+            and isinstance(c.func.value, ast.Name) and c.func.value.id == variable
+            and (not actual or not apartado or actual == apartado)
+        ):  # fmt: skip
+            r.append((s, c))
+    return r
+
+
+def quitar_malla(codigo, solido, variable="m", apartado=""):
+    """Quita del script la malla aparte de un sólido."""
+    for s, c in reversed(_mallas_aparte(codigo, variable, apartado)):
+        textos = [ast.get_source_segment(codigo, a) for a in c.args]
+        if solido in textos:
+            quedan = [t for t in textos if t != solido]
+            lineas = codigo.split("\n")
+            sangria = lineas[s.lineno - 1][: _columna(lineas[s.lineno - 1], s.col_offset)]
+            lineas[s.lineno - 1 : s.end_lineno] = [f"{sangria}{variable}.mallar({', '.join(quedan)})"] * bool(quedan)
+            codigo = "\n".join(lineas)
+    return codigo
+
+
 def insertar(codigo, orden, lugar="modelo", variable="m", apartado=""):
     """Agrega una línea al script. Devuelve (código, número de la línea nueva).
 
@@ -365,7 +409,8 @@ def insertar(codigo, orden, lugar="modelo", variable="m", apartado=""):
             (
                 _primera_linea(s) - 1
                 for s in sentencias
-                if _llama(s, nombres) or (con_funciones and _usa_funciones(s, _que_calculan(arbol.body, nombres)))
+                if (_llama(s, nombres) and (apartado == "geometria" or not _malla_aparte(s)))
+                or (con_funciones and _usa_funciones(s, _que_calculan(arbol.body, nombres)))
             ),
             None,
         )

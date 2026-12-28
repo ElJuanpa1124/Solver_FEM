@@ -22,7 +22,8 @@ from .vigia import Alto, HaceFalta, Vigia
 def ejecutar(archivo, salida, modo="resolver", original=None, apartado="", guardados=None):
     """Ejecuta `archivo` y guarda la escena en `salida`. Devuelve True si no hubo errores.
 
-    modo: "geometria", "malla", "temperaturas" (llevarlas a la malla estructural) o "resolver".
+    modo: "geometria", "solidos" (solo los que el script malla aparte), "malla", "temperaturas" (llevarlas
+    a la malla estructural) o "resolver".
     original: ruta del script del usuario cuando `archivo` es una copia sin guardar.
     apartado: "termico" o "estructural" para calcular solo eso; vacío, todo el script.
     guardados: carpeta donde quedan las temperaturas, para no repetir un cálculo que no cambió.
@@ -42,7 +43,7 @@ def ejecutar(archivo, salida, modo="resolver", original=None, apartado="", guard
     for m in vigia.modelos:
         try:
             nombre = nombres.get(id(m), "")
-            escena["modelos"].append(_barras(m, nombre) if isinstance(m, Modelo) else _solido(m, nombre, nombres))
+            escena["modelos"].append(_barras(m, nombre) if isinstance(m, Modelo) else _solido(m, nombre, nombres, modo))
             lugar[id(m)] = len(escena["modelos"]) - 1
         except Exception as e:
             # Por ejemplo, un modelo que el script ya cerró.
@@ -122,22 +123,23 @@ def _describir(e, archivo):
 
 
 # ---- sólidos -------------------------------------------------------------------
-def _solido(m, variable, nombres):
+def _solido(m, variable, nombres, modo=""):
+    mallas = m._mallas(parciales=modo == "solidos")
     escena = {
         "tipo": "solido",
         "variable": variable,
         "cuerpos": [
             {
                 "variable": nombres.get(id(c), ""), "nombre": c.nombre, "ids": sorted(c.ids), "volumen": c.volumen,
-                "caras": _caras_de(m, c), "material": _material_de(m, c),
+                "caras": _caras_de(m, c), "material": _material_de(m, c), "lugar": k,
             }  # fmt: skip
-            for c in m.cuerpos
+            for k, c in enumerate(m.cuerpos)
             if c.ids
         ],
         "materiales": list(m.materiales),
         "marcas": _marcas(m),
         # Por análisis; la de un script que no los separa va con la clave vacía.
-        "mallas": {a or "": _malla(x) for a, x in m._mallas().items()},
+        "mallas": {a or "": _malla(x) for a, x in mallas.items()},
     }
     escena.update(_geometria(m, escena["cuerpos"], variable))
     return escena

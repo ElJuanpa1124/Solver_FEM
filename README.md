@@ -22,7 +22,7 @@ pytest
 - Haz clic en cuerpos, caras, aristas o puntos de la vista 3D para usarlos en un comando. El panel Modelo resalta un cuerpo por su nombre y filtra la lista.
 - Mensajes muestra en tiempo real cada comando, la salida de Gmsh y el avance de los cálculos.
 - La pestaña Parámetros muestra los números con nombre del script. Al cambiar uno, el modelo se rehace.
-- F5 dibuja la geometría, F6 la malla y F7 resuelve. Esc detiene el cálculo.
+- F5 dibuja la geometría, F6 la malla y F7 resuelve. Con clic derecho sobre un sólido se malla solo ese. Esc detiene el cálculo.
 - En los resultados, haz clic para leer un valor.
 
 ## Barras y vigas
@@ -34,19 +34,20 @@ pytest
 
 ## Sólidos 3D
 
-`ModeloSolido` reúne geometría, malla, cargas y solución. Hay ejemplos en `ejemplos/mensula_solida.py` y `ejemplos/bloque_partido.py`.
+`ModeloSolido` reúne geometría, malla, cargas y solución. Hay ejemplos en `ejemplos/mensula_solida.py`, `ejemplos/bloque_partido.py` y `ejemplos/malla_por_metodos.py`.
 
 | Tarea | Comandos |
 |---|---|
 | Crear | `caja` `cilindro` `cilindro_eliptico` `cono` `esfera` `toro` `extruir` `revolucionar` `importar` (STEP, IGES, BREP) |
 | Modificar | `unir` `restar` `intersecar` `partir` `unir_caras` `redondear` `achaflanar` `mover` `girar` `copiar` `eliminar` |
 | Seleccionar | `caras` `aristas` `puntos`, con filtros como `x="max"`, `normal="z"`, `radio=5`, `dentro=...`, y las operaciones `+` `-` `&` |
-| Mallar | `mallado` (tamaño, orden, curvatura) `refinar` (cara, arista, punto, cuerpo, caja o esfera) `dividir_aristas` `estructurar` (hexaedros) `calidad` |
+| Mallar | `mallado` (tamaño, orden, curvatura) `refinar` (cara, arista, punto, cuerpo, caja o esfera) `dividir_aristas` `capas` `forma_caras` `mallar` (todo o solo unos cuerpos) `calidad` |
+| Elegir el método de malla | `malla_automatica` `estructurar` (hexaedros ordenados) `barrer` (hexaedros o prismas) `tetraedros` (Delaunay, Frontal o HXT) `dividir_en_hexaedros` |
 | Cargar | `apoyo` `presion` `traccion` `fuerza` `momento` `gravedad` |
 | Resultados | `campo` `valores` `maximo` `en` `reaccion` `resumen` `guardar_vtk` (ParaView) |
 
 - Dos cuerpos que se tocan no están pegados hasta usar `unir_caras`. No hay contacto con separación ni fricción.
-- Elementos: tetraedros, hexaedros y prismas, lineales o cuadráticos. Los hexaedros piden cuerpos de seis caras; `partir` ayuda a obtenerlos.
+- Elementos: tetraedros, hexaedros, prismas y pirámides, lineales o cuadráticos. Los hexaedros ordenados piden cuerpos de seis caras; `partir` ayuda a obtenerlos. Las pirámides unen hexaedros con tetraedros.
 - Gmsh genera la geometría y la malla. Su licencia es GPL 2 o posterior, y se aplica al programa cuando se distribuye con ella.
 
 ## Análisis térmico

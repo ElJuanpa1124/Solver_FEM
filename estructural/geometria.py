@@ -756,10 +756,11 @@ class ModeloSolido:
     def _ajustes_malla(self):
         return self._general, self._locales, self._divisiones, self._metodos, self._formas_caras, self._capas
 
-    def _mallas(self):
-        """{análisis: malla} de las que están hechas."""
-        r = {a: m for a, (_, (m, _, _)) in self._otros.items()}
-        r[self._analisis] = self._malla
+    def _mallas(self, parciales=False):
+        """{análisis: malla} de las que están hechas; con `parciales`, también si les faltan sólidos."""
+        hechas = {a: (m, p) for a, (_, (m, p, _)) in self._otros.items()}
+        hechas[self._analisis] = self._malla, self._piezas
+        r = {a: p.malla if parciales and m is None else m for a, (m, p) in hechas.items()}
         return {a: m for a, m in r.items() if m is not None}
 
     def _olvidar_mallas(self):
@@ -1011,6 +1012,7 @@ class ModeloSolido:
             informar(f"Se conserva la malla de {len(previas.volumenes)} sólidos mallados por separado")
         piezas = mallador.generar(faltan, previas) if faltan else previas
         malla = ensamblar(piezas, mallador.topo, ajustes.orden)
+        piezas.malla = malla
         self._piezas = piezas
         self._separados = (self._separados | pedidos) & vivos
         self._malla = malla if piezas.volumenes == vivos else None

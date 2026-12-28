@@ -108,6 +108,7 @@ class Piezas:
         self.elementos = {}  # {entidad: {tipo: conectividad}}
         self.capas = []  # de cada grupo de capas: (etiquetas, de qué nodo de la cara salen, nivel)
         self.siguiente = 1
+        self.malla = None  # la que se armó con estas piezas
 
     def copiar(self):
         p = Piezas()

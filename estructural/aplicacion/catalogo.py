@@ -45,6 +45,7 @@ GRUPOS = {
     "Modificar": ("geometria",),
     "Materiales": ("geometria", "termico", "estructural"),
     "Malla": ("termico", "estructural"),
+    "Método de malla": ("termico", "estructural"),
     "Cargas térmicas": ("termico",),
 }
 
@@ -131,12 +132,62 @@ SOLIDO = [
         "Malla", "Refinar una zona", "refinar",
         (C("Zona", "zona"), C("Tamaño", defecto="0.05"), C("Distancia de transición", clave="alcance", opcional=True)),
     ),
-    Comando("Malla", "Dividir aristas", "dividir_aristas", (C("Aristas", "aristas"), C("Divisiones", defecto="10"))),
     Comando(
-        "Malla", "Hexaedros ordenados", "estructurar",
+        "Malla", "Dividir aristas", "dividir_aristas",
+        (C("Aristas", "aristas"), C("Divisiones", defecto="10"),
+         C("Razón entre elementos", clave="progresion", opcional=True),
+         C("Concentrar hacia", "opcion", '"extremos"', "hacia", ('"extremos"', '"centro"'), True)),
+        nota="Con una razón mayor que 1, por ejemplo 1.3, los elementos crecen al alejarse de los extremos, del centro "
+        "o de una selección que escribas, como m.caras(x=0).",
+    ),
+    Comando(
+        "Malla", "Capas delgadas junto a caras", "capas",
+        (C("Caras", "caras"), C("Espesor de la primera", defecto="0.01"), C("Capas", defecto="4", clave="n"),
+         C("Crecimiento", defecto="1.3", clave="crecimiento"), C("Cuerpo", "cuerpo", "", "cuerpo", opcional=True)),
+        nota="Van hacia adentro del cuerpo. Indica el cuerpo solo si dos comparten la cara.",
+    ),
+    Comando(
+        "Malla", "Triángulos o cuadriláteros", "forma_caras",
+        (C("Caras", "caras"), C("Forma", "opcion", '"cuadrilateros"', opciones=('"cuadrilateros"', '"triangulos"')),
+         C("Método", "opcion", "None", "algoritmo", ("None", '"delaunay"', '"frontal"', '"adaptado"', '"cuadros"'))),
+        nota="Un cuerpo de tetraedros se une a los cuadriláteros con pirámides.",
+    ),
+    Comando(
+        "Método de malla", "Automática: hexaedros donde se pueda", "malla_automatica",
+        (C("Cuerpos", "cuerpos", opcional=True),
+         C("Probar también el barrido", "opcion", "True", "barrido", ("True", "False"))),
+        nota="Malla ordenada si el cuerpo tiene seis caras de cuatro lados, barrido si se puede repetir una cara, y "
+        "tetraedros en los demás. Sin elegir cuerpos vale para todos.",
+    ),
+    Comando(
+        "Método de malla", "Hexaedros ordenados", "estructurar",
         (C("Cuerpo", "cuerpo"), C("Divisiones en x", defecto="10"), C("Divisiones en y", defecto="4"),
-         C("Divisiones en z", defecto="4")),
-        nota="El cuerpo debe tener seis caras de cuatro lados.",
+         C("Divisiones en z", defecto="4"),
+         C("Razón entre elementos x, y, z", "vector", "", "progresion", opcional=True),
+         C("Desde los dos extremos en", "opcion", '""', "extremos", ('""', '"x"', '"y"', '"z"', '"xy"', '"xz"', '"yz"',
+                                                                    '"xyz"'))),
+        nota="El cuerpo debe tener seis caras de cuatro lados. Una razón de 1.3, 1, 1 concentra los elementos hacia la "
+        "x menor.",
+    ),
+    Comando(
+        "Método de malla", "Barrido por capas", "barrer",
+        (C("Cuerpo", "cuerpo"), C("Capas", clave="capas", opcional=True),
+         C("Cara de origen", "caras", clave="desde", opcional=True),
+         C("Razón entre capas", clave="progresion", opcional=True),
+         C("Elementos", "opcion", '"hexaedros"', "elementos", ('"hexaedros"', '"prismas"'))),
+        nota="Repite la malla de una cara hasta la opuesta, en línea recta o girando: placas con agujeros, tubos, discos.",
+    ),
+    Comando(
+        "Método de malla", "Tetraedros", "tetraedros",
+        (C("Cuerpos", "cuerpos", opcional=True),
+         C("Método", "opcion", '"delaunay"', "algoritmo", ('"delaunay"', '"frontal"', '"hxt"'))),
+        nota="Delaunay es el más resistente, Frontal da elementos más parejos y HXT es el más rápido en mallas grandes.",
+    ),
+    Comando(
+        "Método de malla", "Hexaedros en cualquier forma", "dividir_en_hexaedros",
+        (C("Cuerpos", "cuerpos", opcional=True),),
+        nota="Avanzado: parte cada tetraedro en cuatro hexaedros. Quedan deformados; úsalo si necesitas hexaedros y no "
+        "sirven los otros métodos.",
     ),
     Comando(
         "Apoyos y cargas", "Apoyo", "apoyo",

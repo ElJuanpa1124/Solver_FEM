@@ -1,6 +1,6 @@
 # Reporte de validación
 
-El programa compara sus resultados con soluciones exactas, casos publicados (NAFEMS) y ejemplos del libro de Kattan, *MATLAB Guide to Finite Elements*. Son 43 casos y 282 valores, y todos cumplen su tolerancia.
+El programa compara sus resultados con soluciones exactas, casos publicados (NAFEMS) y ejemplos del libro de Kattan, *MATLAB Guide to Finite Elements*. Son 59 casos y 333 valores, y todos cumplen su tolerancia.
 
 Para repetirlo: `estructural.exe --validar --detalle`. El detalle de cada valor está en [reporte_validacion.txt](../reporte_validacion.txt).
 
@@ -34,6 +34,8 @@ La diferencia es la mayor del caso, relativa a la referencia. En los ejemplos de
 | Exacta: esfuerzo uniforme en malla irregular de hex20 | 4 | menos de 0.001 % |
 | Exacta: esfuerzo uniforme en malla irregular de pri6 | 4 | menos de 0.001 % |
 | Exacta: esfuerzo uniforme en malla irregular de pri15 | 4 | menos de 0.001 % |
+| Exacta: esfuerzo uniforme en malla irregular de pir5 | 4 | menos de 0.001 % |
+| Exacta: esfuerzo uniforme en malla irregular de pir13 | 4 | menos de 0.001 % |
 | Kattan 16.1 (enunciado): placa en tensión, un ladrillo | 4 | menos de 0.001 % |
 | Voladizo a flexión con hexaedros lineales y cuadráticos, y tetraedros | 6 | 0.33 % |
 | Lamé: tubo de pared gruesa con presión interior (hexaedros) | 3 | 0.79 % |
@@ -63,6 +65,25 @@ La diferencia es la mayor del caso, relativa a la referencia. En los ejemplos de
 | Placa bimetálica calentada (Timoshenko) | 1 | 0.024 % |
 | Convección natural: h según la diferencia de temperatura | 2 | menos de 0.001 % |
 | Enfriamiento de un cubo pequeño por convección natural | 2 | 0.029 % |
+
+## Métodos de malla
+
+| Caso | Valores | Mayor diferencia |
+|---|---:|---:|
+| Exacta: temperatura lineal y dilatación libre con malla ordenada junto a tetraedros | 4 | menos de 0.001 % |
+| Exacta: temperatura lineal y dilatación libre con malla automática | 4 | menos de 0.001 % |
+| Exacta: temperatura lineal y dilatación libre con barrido con prismas | 4 | menos de 0.001 % |
+| Exacta: temperatura lineal y dilatación libre con tetraedros frontal y HXT | 4 | menos de 0.001 % |
+| Exacta: temperatura lineal y dilatación libre con cuadriláteros en una cara | 4 | menos de 0.001 % |
+| Exacta: temperatura lineal y dilatación libre con capas delgadas | 4 | menos de 0.001 % |
+| Exacta: temperatura lineal y dilatación libre con tetraedros divididos en hexaedros | 4 | menos de 0.001 % |
+| Exacta: temperatura lineal y dilatación libre con sólidos mallados por separado | 4 | menos de 0.001 % |
+| Lamé: medio tubo con barrido recto | 2 | 0.31 % |
+| Lamé: medio tubo con barrido que gira 180° | 2 | 0.35 % |
+| Lamé: medio tubo con capas junto a la presión | 2 | 0.099 % |
+| Lamé: medio tubo con malla automática | 2 | 0.59 % |
+| Lamé: medio tubo con tetraedros divididos en hexaedros | 2 | 0.16 % |
+| Malla concentrada hacia una cara que se calienta de golpe | 1 | 0.19 % |
 
 ## Notas
 

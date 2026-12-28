@@ -222,7 +222,7 @@ def test_barrer_girando(m, angulo):
     c = m.revolucionar([(1, 0, 0), (2, 0, 0), (2, 0, 1), (1.5, 0, 1.4), (1, 0, 1)], (0, 0, 0), "z", angulo)
     m.girar(c, punto=(1, 2, 3), eje=(1, 1, 0), angulo=35)
     m.mallado(0.3), m.barrer(c, capas=angulo // 10)
-    malla = _revisar(m.mallar(), 1e-3)
+    _revisar(m.mallar(), 1e-3)
     assert m.calidad()["elementos"] % (angulo // 10) == 0
 
 
@@ -248,7 +248,7 @@ def test_barrer_rechaza_lo_que_no_se_puede(m):
 
 # ---- capas y división --------------------------------------------------------------------------
 def test_capas_con_el_espesor_pedido(m):
-    c = m.cilindro((0, 0, 0), "z", 1, 2)
+    m.cilindro((0, 0, 0), "z", 1, 2)
     m.mallado(0.4), m.capas(m.caras(radio=1), 0.01, 3, 2)
     malla = _revisar(m.mallar(), 1e-3)
     assert _tipos(malla)["pri15"] % 3 == 0 and _tipos(malla)["tet10"] > 0

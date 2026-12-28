@@ -19,10 +19,11 @@ from ..informe import escuchar
 from ..modelo import Modelo
 from .guion import TERMICOS
 
-MODOS = ("geometria", "malla", "temperaturas", "resolver")
+MODOS = ("geometria", "solidos", "malla", "temperaturas", "resolver")
 REPETIDAS = 3  # llamadas de una misma línea que se cuentan una por una; de las demás, solo el total
 TODOS = (*TERMICOS, "resolver")
 CALCULOS = {"": TODOS, "termico": TERMICOS, "estructural": ("resolver",)}  # los de cada apartado
+SIN_CALCULAR = ("geometria", "solidos")  # modos que no llegan a ningún cálculo
 LENTAS = ("mallar", "resolver", "resolver_termico", "resolver_transitorio")
 ESPACIO = 1e9  # bytes que pueden ocupar las temperaturas guardadas
 SALTADO = "– no hace falta en este paso"
@@ -154,7 +155,7 @@ class Vigia:
             return False
         if any(self._cuantos(s, nombres)[0] for s in self._sentencias[k + 1 :]):
             return True
-        if self.modo == "geometria":
+        if self.modo in SIN_CALCULAR:
             return False  # de un ciclo basta dibujar el primer caso
         n, ciclo = self._cuantos(self._sentencias[k], nombres)
         return ciclo or n > sum(self._hechos.get((k, x), 0) for x in nombres)
@@ -278,7 +279,7 @@ class Vigia:
     def _termico(self, nombre, original, modelo, a, k, volver_a_calcular):
         """Resuelve las temperaturas, o las lee si nada de lo que las produce ha cambiado."""
         ruta = self._clave(nombre) if self.guardados else None
-        if self.modo == "geometria" and not (self.de_verdad and ruta and ruta.is_file()):
+        if self.modo in SIN_CALCULAR and not (self.de_verdad and ruta and ruta.is_file()):
             if self.de_verdad:
                 raise Alto  # el script necesita temperaturas que aún no se han calculado
             self.pendientes += 1
@@ -373,7 +374,7 @@ class Vigia:
         en = getattr(modelo, "_analisis", None)
         return bool(self.apartado and en and en != self.apartado)
 
-    def _mallar(self, modelo, original):
+    def _mallar(self, modelo, original, *cuerpos):
         """Malla mostrando lo que escribe Gmsh."""
         import gmsh
 
@@ -382,20 +383,23 @@ class Vigia:
             print(flush=True)
         gmsh.option.setNumber("General.Terminal", 1)
         try:
-            return original(modelo)
+            return original(modelo, *cuerpos)
         finally:
             gmsh.option.setNumber("General.Terminal", 0)
 
     def _al_mallar(self, original):
-        def mallar(modelo):
-            if self.modo == "geometria":
+        def mallar(modelo, *cuerpos):
+            # "solidos" solo hace las mallas que el script pide de un sólido en especial.
+            if self.modo == "geometria" or (self.modo == "solidos" and (not cuerpos or self._ajeno(modelo))):
                 self.pendientes += 1
                 return Pendiente()
             if self._ajeno(modelo):
                 if self.modo == "malla" and not self.de_verdad:
                     self.pendientes += 1
                     return Pendiente()
-            r = self._mallar(modelo, original)
+            r = self._mallar(modelo, original, *cuerpos)
+            if cuerpos and self.modo in ("malla", "solidos"):
+                return r  # los demás sólidos vienen después
             # Una malla que pide un cálculo la detiene ese cálculo. Sin apartados, una malla pedida antes
             # de un cálculo del otro análisis es de ese otro.
             otros = CALCULOS[self.apartado] + (() if modelo._analisis else TERMICOS)
@@ -437,7 +441,7 @@ class Vigia:
     def _al_resolver(self, original):
         def resolver(modelo, *a, **k):
             solido = not isinstance(modelo, Modelo)
-            if self.modo == "geometria":
+            if self.modo in SIN_CALCULAR:
                 if self.de_verdad:
                     raise Alto
                 return self._saltar(TODOS)
