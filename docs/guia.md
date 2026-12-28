@@ -107,8 +107,8 @@ The file starts with the name of the property and the units, followed by one poi
 | Specific heat | `SPECIFIC_HEAT` | `specific_heat` |
 | Thermal expansion | `THERMAL_EXPANSION` | `expansion` |
 
-- **Template...** saves an example file with the right header, ready to edit.
-- **Plot curve** shows the curve as the solver reads it, with its table. Move the cursor over the plot to read values.
+- **Template** saves an example file with the right header, ready to edit.
+- **Plot** shows the curve as the solver reads it, with its table. Move the cursor over the plot to read values.
 - The units are only a label: the program does not convert them. Use the same units as in the rest of the model.
 - If the file is in the folder of the script, or below it, the path is relative: you can move the whole folder.
 

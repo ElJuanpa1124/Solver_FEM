@@ -83,10 +83,10 @@ class _Propiedad(QWidget):
         )
         self.entrada = QLineEdit(campo.defecto)
         self.entrada.returnPressed.connect(dueno._agregar)
-        self.buscar = _boton("Browse...", "Choose the text file with the points of this property", self._buscar)
-        self.ver = _boton("Plot curve", "Show the curve read from the file, as the solver interpolates it", self._ver)
+        self.buscar = _boton("Browse", "Choose the text file with the points of this property", self._buscar)
+        self.ver = _boton("Plot", "Show the curve read from the file, as the solver interpolates it", self._ver)
         self.muestra = _boton(
-            "Template...", f"Save an example file with the header {PROPIEDADES[self.clave][0]}, ready to edit", self._plantilla
+            "Template", f"Save an example file with the header {PROPIEDADES[self.clave][0]}, ready to edit", self._plantilla
         )
         self.botones = QWidget()
         h = QHBoxLayout(self.botones)
@@ -127,6 +127,7 @@ class _Propiedad(QWidget):
         es_archivo = isinstance(ruta, str)
         self.modo.setCurrentText(self.ARCHIVO if es_archivo else self.CONSTANTE)
         self.entrada.setText(ruta if es_archivo else texto)
+        self.entrada.setCursorPosition(0)  # de una tabla larga se ve el principio
 
     def _buscar(self):
         a, _ = QFileDialog.getOpenFileName(
