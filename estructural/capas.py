@@ -55,7 +55,7 @@ def poner_capas(p, topo, caras, volumenes, espesores):
         if tocadas & set(topo.entidades([v], (1, 2))):
             raise ErrorModelo(
                 "las capas terminan en una cara o arista que comparte un vecino ya mallado, ordenado o barrido. "
-                "Sigue las capas en la cara del vecino, o mállalo con tetraedros después de este cuerpo"
+                "Sigue las capas en la cara del vecino y malla los dos juntos, o mállalo con tetraedros después de este cuerpo"
             )
 
     # Nodos nuevos de cada nivel.

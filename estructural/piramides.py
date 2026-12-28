@@ -39,9 +39,13 @@ def _esquinas(piramides):
 
 
 def abrir(p, volumen, cuadros):
-    """Cambia los tetraedros de un volumen para que use los `cuadros` (con su diagonal en 0 y 2)."""
+    """Cambia los tetraedros de un volumen para que use los `cuadros` (con su diagonal en 0 y 2).
+
+    Devuelve en cuáles no cupo una pirámide: si hay alguno, la malla no sirve.
+    """
     x = p.posiciones()
-    tets = p.elementos[3, volumen]["tet4"].tolist()
+    tets, cuadros = _sin_tapas(p.elementos[3, volumen]["tet4"], cuadros)
+    tets = tets.tolist()
     claves = {frozenset((q[0], q[2])): k for k, q in enumerate(cuadros.tolist())}
     con = np.array(tets)
     alrededor = [set() for _ in cuadros]
@@ -88,14 +92,43 @@ def abrir(p, volumen, cuadros):
         piramides.append([a, b, c, d, punta])
     p.agregar_nodos((3, volumen), x[n:])
     p.elementos[3, volumen] = {"tet4": np.array(tets), "pir5": np.array(piramides)}
-    for _ in range(2):
+    for vuelta in range(12):
         _suavizar(p, volumen)
-        _optimizar(p, volumen)
-    _suavizar(p, volumen)
+        malos = _malos(p, volumen)
+        if vuelta >= 2 and not len(malos):
+            return np.zeros(len(cuadros), bool)
+        if not len(malos):
+            _optimizar(p, volumen)
+    piramides = p.elementos[3, volumen]["pir5"]
+    culpables = np.isin(piramides[:, 4], malos)
+    return culpables if culpables.any() else np.isin(piramides, malos).any(1)
+
+
+def _sin_tapas(tets, cuadros):
+    """Quita los tetraedros que solo tapan un cuadrilátero: sus cuatro nodos son los de él.
+
+    Al quitarlos, el cuadrilátero queda partido por su otra diagonal.
+    """
+    iguales = np.concatenate([np.sort(cuadros, 1), np.sort(tets, 1)])
+    _, grupo = np.unique(iguales, axis=0, return_inverse=True)
+    de_cuadro, de_tet = np.split(grupo.ravel(), [len(cuadros)])
+    tapado = np.isin(de_cuadro, de_tet)
+    cuadros = np.where(tapado[:, None], np.roll(cuadros, -1, 1), cuadros)
+    return tets[~np.isin(de_tet, de_cuadro)], cuadros
+
+
+def _malos(p, volumen):
+    """Nodos de los elementos invertidos o aplastados."""
+    e, x = p.elementos[3, volumen], p.posiciones()
+    con = np.vstack([e["tet4"], _esquinas(e["pir5"])])
+    return np.unique(con[calidad_tetraedros(x[con]) <= 1e-4])
 
 
 def _optimizar(p, volumen):
-    """Pide a Gmsh que cambie aristas y caras de los tetraedros, con las pirámides fijas."""
+    """Pide a Gmsh que cambie aristas y caras de los tetraedros, con las pirámides fijas.
+
+    Solo sirve si ninguno está invertido: Gmsh los voltea y quedarían encimados.
+    """
     tets, piramides = (p.elementos[3, volumen][t] for t in ("tet4", "pir5"))
     x = p.posiciones()
     caras = np.vstack([tets[:, c] for c in FORMAS["tet4"].caras])
@@ -122,8 +155,9 @@ def _optimizar(p, volumen):
         opcion("Mesh.OptimizeThreshold", 0.3)
         m.remove()
         m.setCurrent(actual)
-    antes, despues = (calidad_tetraedros(z).min() for z in (x[tets], _posiciones(x, t, y)[nuevos]))
-    if despues <= antes:
+    viejos, otros = x[tets], _posiciones(x, t, y)[nuevos]
+    mismo = np.isclose(*(np.abs(np.linalg.det(z[:, 1:] - z[:, :1])).sum() for z in (viejos, otros)), rtol=1e-9)
+    if not mismo or calidad_tetraedros(otros).min() <= calidad_tetraedros(viejos).min():
         return
     apoyos = np.unique(piramides[:, 4])
     propios = p.nodos[3, volumen][0]

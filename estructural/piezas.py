@@ -44,6 +44,14 @@ class Topologia:
         self.caras = {i: list(dict.fromkeys(frontera(3, i))) for _, i in m.getEntities(3)}
         # Con repetidos: la costura de un cilindro aparece dos veces en su cara.
         self.lados_repetidos = {i: frontera(2, i) for _, i in m.getEntities(2)}
+        # Caras cerradas sobre sí mismas o que terminan en punta: la esfera, el toro, el cono.
+        self.puntas = {
+            i: {p for _, e in m.getBoundary([(2, i)], False, False) if abs(e) in puntas for p in frontera(1, abs(e))}
+            for i in self.lados_repetidos
+        }
+        self.cerradas = {
+            i for i, x in self.lados_repetidos.items() if self.puntas[i] or all(x.count(e) > 1 for e in x)
+        }
         self.lados = {i: list(dict.fromkeys(x)) for i, x in self.lados_repetidos.items()}
         self.extremos = {i: frontera(1, i) for _, i in m.getEntities(1)}
         self.volumenes = {f: [v for v, x in self.caras.items() if f in x] for f in self.lados}

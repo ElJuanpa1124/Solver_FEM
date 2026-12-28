@@ -188,6 +188,8 @@ class Mallador:
             self._dividir(divididos)
         del_plan = {f for v in plan for f in topo.caras[v]}
         caras = {f for v in (*ordenados, *vecinos) for f in topo.caras[v] if (2, f) not in self.firmes and f in del_plan}
+        if any(self.ajustes.caras.get(f, ("cuadrilateros",))[0] == "triangulos" for f in caras):
+            informar("Aviso: forma_caras no cambia las caras de un cuerpo de hexaedros ordenados")
         for f in caras:
             gmsh.model.mesh.setTransfiniteSurface(f)
             gmsh.model.mesh.setRecombine(2, f)
@@ -250,9 +252,41 @@ class Mallador:
         self.p.tomar(dim, ids, np.array(pares, int).reshape(-1, 2).T)
         if any(not self.p.elementos[dim, i] for i in ids):
             raise ErrorModelo("un cuerpo quedó sin malla. Prueba con otro tamaño de elemento")
-        for v in ids if cuadros else ():
-            if suyos := [cuadros[f] for f in topo.caras[v] if f in cuadros]:
-                abrir(self.p, v, np.vstack(suyos))
+        if cuadros:
+            self._piramides(ids, cuadros)
+
+    def _piramides(self, volumenes, cuadros):
+        """Pone pirámides en los cuadriláteros de las caras de unos volúmenes de tetraedros.
+
+        Donde no caben, el cuadrilátero queda en dos triángulos si ningún vecino lo necesita.
+        """
+        p, topo = self.p, self.topo
+        hechos = {v: (p.nodos[3, v], p.elementos[3, v]) for v in volumenes}
+        otros = p.volumenes - set(volumenes)
+        while True:
+            for v in volumenes:
+                p.nodos[3, v], p.elementos[3, v] = hechos[v]
+            for v in volumenes:
+                suyas = [f for f in topo.caras[v] if len(cuadros.get(f, ()))]
+                if not suyas:
+                    continue
+                malos = abrir(p, v, np.vstack([cuadros[f] for f in suyas]))
+                if not malos.any():
+                    continue
+                malos = np.split(malos, np.cumsum([len(cuadros[f]) for f in suyas])[:-1])
+                libres = [(f, k) for f, k in zip(suyas, malos) if k.any() and not otros & set(topo.volumenes[f])]
+                if not libres:
+                    raise NoSePuede(
+                        v,
+                        "no caben pirámides entre los cuadriláteros y los tetraedros de un cuerpo. Prueba con otro tamaño "
+                        "de elemento, o con triángulos en esas caras",
+                    )
+                for f, k in libres:
+                    self._en_triangulos(f, cuadros[f], k)
+                    cuadros[f] = cuadros[f][~k]
+                break
+            else:
+                return
 
     def _caras(self, ids, volumen=None):
         """Malla caras con triángulos o cuadriláteros. En un barrido manda su propia opción."""
@@ -261,10 +295,18 @@ class Mallador:
             forma, algoritmo = self.ajustes.caras.get(f, ("cuadrilateros" if cuadros else "triangulos", None))
             if forma == "cuadrilateros":
                 gmsh.model.mesh.setRecombine(2, f)
-                algoritmo = algoritmo or "cuadros"
+                # En una cara cerrada o con punta, los demás algoritmos hacen que Gmsh se cierre.
+                algoritmo = "delaunay" if f in self.topo.cerradas else algoritmo or "cuadros"
             if algoritmo:
                 gmsh.model.mesh.setAlgorithm(2, f, ALGORITMO_2D[algoritmo])
         self._correr(2, ids)
+        for f in ids:
+            tri = self.p.elementos[2, f].get("tri3", np.empty((0, 3), int))
+            if len(np.unique(np.sort(tri, 1), axis=0)) < len(tri):
+                # Junto a una punta, Gmsh puede cerrar los cuadriláteros sobre sí mismos.
+                informar("Aviso: una cara que termina en punta lleva triángulos en lugar de cuadriláteros")
+                gmsh.model.mesh.removeConstraints([(2, f)])
+                self._correr(2, [f])
         self._partir_aplanados(ids)
         self.firmes.update((2, f) for f in ids)
 
@@ -284,12 +326,25 @@ class Mallador:
             coseno = (a * b).sum(2) / (np.linalg.norm(a, axis=2) * np.linalg.norm(b, axis=2))
             peor = coseno.argmin(1)
             malos = coseno.min(1) < -0.75  # más de 139 grados
+            # Y los que tienen una esquina hacia adentro.
+            hacia = (np.cross(a, b) * np.cross(q[:, 2] - q[:, 0], q[:, 3] - q[:, 1])[:, None]).sum(2)
+            hundido = hacia.min(1) < 0
+            peor = np.where(hundido, hacia.argmin(1), peor)
+            malos |= hundido
+            # Los de la punta de un cono pueden quedar uno encima del otro.
+            en_punta = np.isin(con, [self.p.vertice(i) for i in self.topo.puntas[f]])
+            peor = np.where(en_punta.any(1), en_punta.argmax(1), peor)
+            malos |= en_punta.any(1)
             if malos.any():
-                g = np.take_along_axis(con[malos], (peor[malos][:, None] + np.arange(4)) % 4, 1)
-                tipos = dict(self.p.elementos[2, f])
-                tipos["cua4"] = con[~malos]
-                tipos["tri3"] = np.vstack([tipos.get("tri3", np.empty((0, 3), int)), g[:, [0, 1, 2]], g[:, [0, 2, 3]]])
-                self.p.elementos[2, f] = {t: c for t, c in tipos.items() if len(c)}
+                g = np.take_along_axis(con, (peor[:, None] + np.arange(4)) % 4, 1)
+                self._en_triangulos(f, g, malos)
+
+    def _en_triangulos(self, f, cuadros, cuales):
+        """Parte por su diagonal 0-2 algunos de los cuadriláteros de una cara, dados en su orden."""
+        tipos, g = dict(self.p.elementos[2, f]), cuadros[cuales]
+        tipos["cua4"] = tipos["cua4"][~cuales]
+        tipos["tri3"] = np.vstack([tipos.get("tri3", np.empty((0, 3), int)), g[:, [0, 1, 2]], g[:, [0, 2, 3]]])
+        self.p.elementos[2, f] = {t: c for t, c in tipos.items() if len(c)}
 
     def _tetraedros(self, volumenes):
         self._caras([i for _, i in self.topo.entidades(volumenes, (2,)) if (2, i) not in self.firmes])
@@ -329,10 +384,11 @@ class Mallador:
                     if e in leyes and len(leyes[e]) != len(suya):
                         raise ErrorModelo("dos cuerpos unidos piden divisiones distintas en la misma arista")
                     leyes.setdefault(e, suya)
+        suben = {e for b in elegidos for e in b.subida}
         for e, ley in self.ajustes.divisiones.items():
-            if e in leyes and len(leyes[e]) != len(ley):
-                raise ErrorModelo("dividir_aristas contradice a estructurar en una arista")
-            leyes.setdefault(e, ley)
+            if e in leyes and (len(leyes[e]) != len(ley) or (e in suben and not np.allclose(leyes[e], ley))):
+                raise ErrorModelo("dividir_aristas contradice a estructurar o a barrer en una arista")
+            leyes[e] = ley
         presentes = {i for d, i in p.elementos if d == 1}
         for e in presentes:
             if (1, e) in self.firmes:
@@ -487,7 +543,9 @@ class Mallador:
             r = reticula(borde.tolist(), tipos["cua4"]) if set(tipos) == {"cua4"} else None
             if r is None:
                 raise NoSePuede(
-                    v, "una cara de un cuerpo ordenado ya tiene la malla de su vecino, y no es una cuadrícula que coincida"
+                    v,
+                    "una cara de un cuerpo ordenado ya tiene la malla de su vecino, y no es una cuadrícula que coincida. "
+                    "Malla los dos juntos",
                 )
             return r
 
@@ -544,7 +602,10 @@ class Mallador:
             return
         caras = {f for v in volumenes for f in topo.caras[v]}
         if any((2, f) in self.firmes or set(topo.volumenes[f]) & p.volumenes - set(volumenes) for f in caras):
-            raise ErrorModelo("un cuerpo ordenado de tetraedros está unido a otro de hexaedros; usa los mismos en los dos")
+            raise ErrorModelo(
+                "un cuerpo ordenado de tetraedros está unido a otro de hexaedros o que ya tiene malla. Usa los mismos en los "
+                "dos y mállalos juntos"
+            )
 
         def partir(q):
             i = np.argmin(q, 1)[:, None]
@@ -599,7 +660,9 @@ class Mallador:
         p, topo = self.p, self.topo
         entidades = topo.entidades(volumenes)
         if any(k in self.previas for k in entidades):
-            raise ErrorModelo("un cuerpo dividido en hexaedros toca a otro que ya tiene malla; malla primero el dividido")
+            raise ErrorModelo(
+                "un cuerpo dividido en hexaedros toca a otro que ya tiene malla. Malla los dos juntos, o primero el dividido"
+            )
         libres = []
         for d, e in entidades:
             if d != 1:

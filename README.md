@@ -41,7 +41,7 @@ pytest
 | Crear | `caja` `cilindro` `cilindro_eliptico` `cono` `esfera` `toro` `extruir` `revolucionar` `importar` (STEP, IGES, BREP) |
 | Modificar | `unir` `restar` `intersecar` `partir` `unir_caras` `redondear` `achaflanar` `mover` `girar` `copiar` `eliminar` |
 | Seleccionar | `caras` `aristas` `puntos`, con filtros como `x="max"`, `normal="z"`, `radio=5`, `dentro=...`, y las operaciones `+` `-` `&` |
-| Mallar | `mallado` (tamaño, orden, curvatura) `refinar` (cara, arista, punto, cuerpo, caja o esfera) `dividir_aristas` `capas` `forma_caras` `mallar` (todo o solo unos cuerpos) `calidad` |
+| Mallar | `mallado` (tamaño, orden, curvatura) `refinar` (cara, arista, punto, cuerpo, caja o esfera) `dividir_aristas` `capas` `forma_caras` `mallar` (todo o solo unos cuerpos) `quitar_malla` `calidad` |
 | Elegir el método de malla | `malla_automatica` `estructurar` (hexaedros ordenados) `barrer` (hexaedros o prismas) `tetraedros` (Delaunay, Frontal o HXT) `dividir_en_hexaedros` |
 | Cargar | `apoyo` `presion` `traccion` `fuerza` `momento` `gravedad` |
 | Resultados | `campo` `valores` `maximo` `en` `reaccion` `resumen` `guardar_vtk` (ParaView) |

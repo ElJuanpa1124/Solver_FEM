@@ -107,10 +107,11 @@ En **Térmico** o **Estructural**, haz clic derecho sobre un sólido, en la vist
 
 - Los demás sólidos no se tocan: conservan su malla o se ven transparentes si aún no tienen.
 - En una cara pegada a un sólido que ya tiene malla, se usan sus mismos nodos. Por eso cuenta el orden: malla primero el más importante.
-- Un ajuste que agregues después no cambia los sólidos ya mallados así. Para usarlo, haz clic derecho y malla el sólido otra vez.
-- **Quitar su malla** la borra. **Malla** (F6) y **Resolver** (F7) completan los sólidos que falten.
+- Un ajuste que agregues después no cambia los sólidos ya mallados así. Para usarlo, haz clic derecho y malla el sólido otra vez. La excepción es el orden de los elementos, que es el mismo en todo el modelo.
+- Dos sólidos pegados van juntos (elige los dos) si ambos se dividen en hexaedros, si ambos son ordenados de tetraedros, o si unas capas delgadas pasan de uno al otro.
+- **Quitar su malla** la borra sin cambiar la de los demás. **Malla** (F6) y **Resolver** (F7) completan los sólidos que falten.
 
-Cada uno queda en el script como `m.mallar(cuerpo)`. El ejemplo `malla por metodos`, en **Archivo > Ejemplos**, usa varios métodos en una pieza.
+Cada paso queda en el script como `m.mallar(cuerpo)` o `m.quitar_malla(cuerpo)`, en el orden en que lo hiciste. Si mallas otra vez un sólido y ves dos líneas iguales, no borres la primera: sus vecinos usan esos nodos. El ejemplo `malla por metodos`, en **Archivo > Ejemplos**, usa varios métodos en una pieza.
 
 ### Saber si basta
 

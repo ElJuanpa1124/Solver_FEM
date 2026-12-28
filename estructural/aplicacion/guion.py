@@ -258,6 +258,10 @@ def _en_apartado(codigo, lineas, bloque, desde, orden, lugar, variable, apartado
         # Cada sólido mallado aparte usa los ajustes que tiene antes: lo nuevo va después de él.
         calculo = next((k for k in range(inicio, fin) if _llama(bloque[k], CALCULO) and not _malla_aparte(bloque[k])), None)
         if calculo is not None:
+            if calculo and bloque[calculo - 1].end_lineno == bloque[calculo].lineno and marcas:
+                raise ErrorModelo(
+                    f"en la línea {bloque[calculo].lineno} el cálculo comparte renglón con otra orden; sepáralos"
+                )
             en = linea(calculo)
             while en > 0 and lineas[en - 1].lstrip().startswith("#"):
                 en -= 1
@@ -340,40 +344,89 @@ def poner_temperatura(codigo, orden, variable="m"):
     return insertar(codigo, orden, "acoplar", variable, "estructural")
 
 
+APARTE = ("mallar", "quitar_malla")
+
+
 def mallas_aparte(codigo, variable="m", apartado=""):
-    """[(sólido, línea)] de cada sólido que el script malla aparte en ese análisis, en orden."""
-    return [(ast.get_source_segment(codigo, a), s.lineno) for s, c in _mallas_aparte(codigo, variable, apartado) for a in c.args]
+    """Los sólidos que el script deja mallados aparte en ese análisis, en orden."""
+    r = {}
+    for _, metodo, solidos in _mallas_aparte(codigo, variable, apartado):
+        for x in solidos:
+            r.pop(x, None)
+        if metodo == "mallar":
+            r.update(dict.fromkeys(solidos))
+    return list(r)
 
 
-def _mallas_aparte(codigo, variable, apartado):
-    """[(sentencia, llamada)] de cada `m.mallar(...)` con sólidos del nivel del modelo."""
+def _mallas_aparte(codigo, variable, apartado, solo_propias=False):
+    """[(sentencia, método, sólidos)] de las sentencias del nivel del modelo que mallan o quitan sólidos.
+
+    Las que están antes de los apartados valen para los dos análisis; con `solo_propias` no se cuentan.
+    Los sólidos son None si la sentencia no es una llamada sencilla, por ejemplo un ciclo.
+    """
     arbol = _arbol(codigo)
     encontrado = _bloque_de(arbol.body, variable) if arbol else None
     bloque, desde = encontrado or ([], 0)
     marcas, r, actual = dict(_marcas(bloque, desde, variable)), [], ""
     for k, s in enumerate(bloque[desde:], desde):
         actual = marcas.get(k, actual)
+        if (apartado and actual not in ("", apartado)) or (solo_propias and marcas and not actual):
+            continue
         c = s.value if isinstance(s, ast.Expr) else None
         if (
-            isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "mallar" and c.args
+            isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr in APARTE and c.args
             and isinstance(c.func.value, ast.Name) and c.func.value.id == variable
-            and (not actual or not apartado or actual == apartado)
         ):  # fmt: skip
-            r.append((s, c))
+            r.append((s, c.func.attr, [ast.get_source_segment(codigo, a) for a in c.args]))
+        elif solo_propias and _llama(s, APARTE):
+            r.append((s, "", None))
     return r
 
 
-def quitar_malla(codigo, solido, variable="m", apartado=""):
-    """Quita del script la malla aparte de un sólido."""
-    for s, c in reversed(_mallas_aparte(codigo, variable, apartado)):
-        textos = [ast.get_source_segment(codigo, a) for a in c.args]
-        if solido in textos:
-            quedan = [t for t in textos if t != solido]
-            lineas = codigo.split("\n")
-            sangria = lineas[s.lineno - 1][: _columna(lineas[s.lineno - 1], s.col_offset)]
-            lineas[s.lineno - 1 : s.end_lineno] = [f"{sangria}{variable}.mallar({', '.join(quedan)})"] * bool(quedan)
-            codigo = "\n".join(lineas)
+def _quitar_sentencia(codigo, s):
+    """El script sin una sentencia, con lo demás que haya en sus renglones."""
+    lineas = codigo.split("\n")
+    antes = lineas[s.lineno - 1].encode()[: s.col_offset].decode()
+    despues = lineas[s.end_lineno - 1].encode()[s.end_col_offset :].decode()
+    resto = re.sub(r"^\s*;?\s*", "", despues)
+    if not resto or resto.startswith("#"):
+        antes = re.sub(r"\s*;\s*$", "", antes)
+        resto = f"  {resto}" if resto and antes.strip() else resto
+    lineas[s.lineno - 1 : s.end_lineno] = [antes + resto] * bool((antes + resto).strip())
+    nuevo = "\n".join(lineas)
+    return nuevo if _arbol(nuevo) else codigo
+
+
+def _sin_lo_ultimo(codigo, solidos, variable, apartado):
+    """Quita las últimas mallas aparte que solo son de esos sólidos.
+
+    Las que tienen después la malla de otro sólido se quedan: ese otro usa sus nodos en las caras
+    que comparten, y sin ella cambiaría.
+    """
+    while propias := _mallas_aparte(codigo, variable, apartado, True):
+        s, _, suyos = propias[-1]
+        if suyos is None or not set(suyos) <= set(solidos):
+            break
+        nuevo = _quitar_sentencia(codigo, s)
+        if nuevo == codigo:
+            break
+        codigo = nuevo
     return codigo
+
+
+def mallar_aparte(codigo, solidos, variable="m", apartado=""):
+    """Agrega la malla de unos sólidos, con los ajustes que hay hasta ahora. Devuelve lo mismo que `insertar`."""
+    codigo = _sin_lo_ultimo(codigo, solidos, variable, apartado)
+    return insertar(codigo, f"{variable}.mallar({', '.join(solidos)})", "modelo", variable, apartado)
+
+
+def quitar_malla(codigo, solidos, variable="m", apartado=""):
+    """Quita la malla aparte de unos sólidos sin cambiar la de los demás. Devuelve lo mismo que `insertar`."""
+    codigo = _sin_lo_ultimo(codigo, solidos, variable, apartado)
+    quedan = [x for x in mallas_aparte(codigo, variable, apartado) if x in solidos]
+    if not quedan:
+        return codigo, None
+    return insertar(codigo, f"{variable}.quitar_malla({', '.join(quedan)})", "modelo", variable, apartado)
 
 
 def insertar(codigo, orden, lugar="modelo", variable="m", apartado=""):

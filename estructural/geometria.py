@@ -15,7 +15,7 @@ from . import solidos, termico
 from .errores import ErrorModelo
 from .informe import informar
 from .mallador import ALGORITMO_2D, ALGORITMO_3D, Ajustes, Mallador, avances, ensamblar
-from .piezas import Piezas
+from .piezas import Piezas, Topologia
 from .propiedades import MaterialSolido, Pelicula, Serie
 
 EJES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
@@ -838,8 +838,8 @@ class ModeloSolido:
         nx, ny y nz son los elementos en la dirección más cercana a cada eje. La
         `progresion` es la razón entre un elemento y el siguiente en cada dirección. En las
         direcciones de `extremos`, por ejemplo "xz", el tamaño crece desde los dos lados.
-        Con hexaedros=False cada hexaedro se parte en seis tetraedros. Un cuerpo más complejo se puede `partir` en bloques de seis caras. Llamarlo de
-        nuevo reemplaza los ajustes del cuerpo.
+        Con hexaedros=False cada hexaedro se parte en seis tetraedros. Un cuerpo más complejo se
+        puede `partir` en bloques de seis caras. Llamarlo de nuevo reemplaza los ajustes del cuerpo.
         """
         n = tuple(self._cuenta(v) for v in (nx, ny, nz))
         p = tuple(_positivo("progresion", v) for v in progresion)
@@ -1014,16 +1014,33 @@ class ModeloSolido:
         malla = ensamblar(piezas, mallador.topo, ajustes.orden)
         piezas.malla = malla
         self._piezas = piezas
+        # Completa y al día: si un ajuste cambió, los que no se pidieron aparte se hacen otra vez.
+        vigente = self._malla is not None or not pedidos
         self._separados = (self._separados | pedidos) & vivos
-        self._malla = malla if piezas.volumenes == vivos else None
+        self._malla = malla if piezas.volumenes == vivos and (vigente or self._separados == vivos) else None
         q = malla.calidad
         informar(
             f"Malla{de} lista: {q['elementos']} elementos, {len(malla.nodos)} nodos, calidad mínima "
             f"{q['minima']:.2f} y media {q['media']:.2f} ({time.perf_counter() - inicio:.1f} s)"
         )
         if self._malla is None:
-            informar(f"Faltan {len(vivos - piezas.volumenes)} sólidos por mallar; se completan antes de resolver")
+            informar(f"Faltan {len(vivos - self._separados)} sólidos por mallar; se completan antes de resolver")
         return malla
+
+    def quitar_malla(self, *cuerpos):
+        """Quita la malla de unos cuerpos sin tocar la de los demás. Se hace otra vez al mallar o resolver."""
+        pedidos = set().union(*(c.ids for c in self._lista(cuerpos)))
+        if not pedidos:
+            raise ErrorModelo("indica qué cuerpos; para borrar todas las mallas usa reiniciar_malla()")
+        if not pedidos & self._piezas.volumenes:
+            return
+        self._activar()
+        topo = Topologia()
+        self._piezas = self._piezas.recortar(self._piezas.volumenes - pedidos, topo)
+        self._separados -= pedidos
+        self._malla = None
+        if self._piezas.volumenes:
+            self._piezas.malla = ensamblar(self._piezas, topo, self._general["orden"])
 
     def _ajustes_del_mallador(self, vivos):
         """Traduce los ajustes a los números de volumen, cara y arista de Gmsh."""
@@ -1038,9 +1055,10 @@ class ModeloSolido:
                 o["desde"] = self._ids(o["desde"], 2)
             for i in vivos if cuerpo is None else self._vivo(cuerpo).ids:
                 r.metodos[i] = metodo, o
+        topo = Topologia() if self._divisiones else None
         for sel, n, progresion, hacia in self._divisiones:
             for i in self._ids(sel, 1):
-                r.divisiones[i] = self._division(i, n, progresion, hacia)
+                r.divisiones[i] = self._division(topo, i, n, progresion, hacia)
         for sel, forma, algoritmo in self._formas_caras:
             r.caras.update({i: (forma, algoritmo) for i in self._ids(sel, 2)})
         for sel, cuerpo, espesores in self._capas:
@@ -1058,13 +1076,15 @@ class ModeloSolido:
             r.capas.append((set(caras), volumenes, espesores))
         return r
 
-    def _division(self, arista, n, progresion, hacia):
+    def _division(self, topo, arista, n, progresion, hacia):
         """Avance de los nodos de una arista, con los elementos más pequeños hacia donde se pidió."""
         if progresion == 1 or hacia in ("extremos", "centro"):
             return avances(n, progresion, hacia if isinstance(hacia, str) else "extremos")
         (a,), (b,) = gmsh.model.getParametrizationBounds(1, arista)
         puntas = np.array(gmsh.model.getValue(1, arista, [a, b])).reshape(-1, 3)
         zona = self._ids(hacia, 0, 1, 2)
+        t, s, _ = topo.largo(arista)
+        medio = gmsh.model.getValue(1, arista, [np.interp(0.5, s, t)])
         lejos = []
         for x in puntas:
             if hacia.dim == 0:
@@ -1072,6 +1092,15 @@ class ModeloSolido:
             else:
                 d = [gmsh.model.occ.getDistance(0, p, hacia.dim, i)[0] for i in zona for p in [self._punta(arista, x)]]
             lejos.append(min(d))
+        if hacia.dim == 0:
+            al_medio = min(np.linalg.norm(medio - gmsh.model.getValue(0, i, [])) for i in zona)
+        else:
+            occ = gmsh.model.occ
+            punto = occ.addPoint(*medio)
+            al_medio = min(occ.getDistance(0, punto, hacia.dim, i)[0] for i in zona)
+            occ.remove([(0, punto)])
+        if al_medio < min(lejos) * (1 - 1e-6):
+            return avances(n, progresion, "centro")
         if math.isclose(*lejos, rel_tol=1e-6, abs_tol=1e-12):
             return avances(n, progresion, "extremos")
         return avances(n, progresion, "inicio" if lejos[0] < lejos[1] else "fin")

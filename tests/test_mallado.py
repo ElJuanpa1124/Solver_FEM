@@ -363,3 +363,69 @@ def test_errores_de_datos(m):
     ):  # fmt: skip
         with pytest.raises(ErrorModelo):
             f()
+
+
+# ---- hallazgos de la revisión --------------------------------------------------------------------
+@pytest.mark.parametrize("tamano", [0.45, 0.5])
+@pytest.mark.parametrize("orden", [1, 2])
+def test_cuadrilateros_en_una_pieza_redondeada(m, tamano, orden):
+    c = m.cilindro((0, 0, 0), "z", 1, 1)
+    m.redondear(c, m.aristas(c, z="max"), 0.2)
+    m.mallado(tamano, orden=orden), m.forma_caras(m.caras(c))
+    assert _parche(_revisar(m.mallar(), 0.05)) < (1e-9 if orden == 1 else 1e-3)
+
+
+@pytest.mark.parametrize("forma", ["esfera", "toro", "cono"])
+@pytest.mark.parametrize("algoritmo", [None, "adaptado"])
+def test_cuadrilateros_en_caras_cerradas(m, forma, algoritmo):
+    if forma == "esfera":
+        m.esfera((0, 0, 0), 1)
+    elif forma == "toro":
+        m.toro((0, 0, 0), 2, 0.5)
+    else:
+        m.cono((0, 0, 0), (0, 0, 2), 1, 0)
+    m.mallado(0.3, orden=1), m.forma_caras(m.caras(), "cuadrilateros", algoritmo)
+    assert _parche(_revisar(m.mallar(), 0.1)) < 1e-9
+
+
+def _de(m, cuerpo):
+    p = m._piezas
+    return p.posiciones()[p.elementos[3, min(cuerpo.ids)]["tet4"]]
+
+
+def test_un_ajuste_nuevo_rehace_lo_que_no_se_mallo_aparte(m):
+    a, b, c = _tres(m)
+    m.mallar(), m.mallado(0.15), m.mallar(a)
+    antes, vieja = _de(m, a), len(_de(m, b))
+    m.malla
+    assert np.array_equal(_de(m, a), antes) and len(_de(m, b)) > 3 * vieja
+
+
+def test_quitar_la_malla_de_un_solido(m):
+    a, b, c = _tres(m)
+    m.mallar(b), m.mallar(a)
+    antes = _de(m, a)
+    m.quitar_malla(b)
+    assert m._piezas.volumenes == a.ids and np.array_equal(_de(m, a), antes)
+    m.quitar_malla(b), m.refinar(b, 0.2), m.mallar(b)
+    assert np.array_equal(_de(m, a), antes)
+    _revisar(m.malla, 1e-9)
+    with pytest.raises(ErrorModelo):
+        m.quitar_malla()
+
+
+def test_division_propia_en_una_arista_de_un_cuerpo_ordenado(m):
+    a = m.caja((0, 0, 0), (2, 1, 1))
+    m.estructurar(a, 4, 1, 1), m.mallado(orden=1)
+    m.dividir_aristas(m.aristas(y=0, z=0), 4, 3, m.puntos(x=0, y=0, z=0))
+    x = _revisar(m.mallar(), 1e-9).nodos
+    assert np.sort(x[(x[:, 1] == 0) & (x[:, 2] == 0)][:, 0]) == pytest.approx([0, 0.05, 0.2, 0.65, 2])
+
+
+def test_concentrar_hacia_algo_frente_al_centro(m):
+    m.caja((0, 0, 0), (2, 1, 1))
+    b = m.caja((0.9, 2, 0), (0.2, 1, 1))
+    m.mallado(orden=1), m.dividir_aristas(m.aristas(y="min", z="min"), 6, 2, m.caras(b))
+    x = m.mallar().nodos
+    x = np.sort(x[(x[:, 1] == 0) & (x[:, 2] == 0)][:, 0])
+    assert np.argmin(np.diff(x)) in (2, 3)

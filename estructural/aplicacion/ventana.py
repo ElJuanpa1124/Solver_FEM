@@ -573,7 +573,7 @@ class Ventana(QMainWindow):
         aparte = guion.mallas_aparte(codigo, self.comandos.modelo, ap) if k and k.grupo in DE_MALLA else []
         if aparte:
             self._renglon(
-                f"◆ Conservan la malla que ya tenían: {', '.join(dict.fromkeys(s for s, _ in aparte))}. "
+                f"◆ Conservan la malla que ya tenían: {', '.join(aparte)}. "
                 "Para usar el ajuste nuevo en uno, clic derecho y Mallar solo este sólido"
             )
         if lugar == "final":
@@ -1118,8 +1118,7 @@ class Ventana(QMainWindow):
             de = f" (análisis {APARTADOS[a].lower()})" if len(analisis) > 1 else ""
             menu.addAction(f"Mallar solo {este}{de}", lambda a=a: self.mallar_solidos(escritos, a))
         for a in analisis:
-            hechos = {s for s, _ in guion.mallas_aparte(self.editor.codigo(), self.comandos.modelo, a)}
-            if hechos & set(escritos):
+            if set(guion.mallas_aparte(self.editor.codigo(), self.comandos.modelo, a)) & set(escritos):
                 de = f" del análisis {APARTADOS[a].lower()}" if len(analisis) > 1 else ""
                 menu.addAction(f"Quitar su malla{de}", lambda a=a: self.quitar_malla(escritos, a))
         if len(analisis) == 1:
@@ -1151,12 +1150,8 @@ class Ventana(QMainWindow):
 
     def mallar_solidos(self, escritos, apartado):
         """Escribe en el script la malla de esos sólidos, con los ajustes que hay hasta ahora, y la genera."""
-        variable, codigo = self.comandos.modelo, self.editor.codigo()
         try:
-            for s in escritos:
-                codigo = guion.quitar_malla(codigo, s, variable, apartado)
-            orden = f"{variable}.mallar({', '.join(escritos)})"
-            codigo, linea = guion.insertar(codigo, orden, "modelo", variable, apartado)
+            codigo, linea = guion.mallar_aparte(self.editor.codigo(), escritos, self.comandos.modelo, apartado)
         except ErrorModelo as e:
             self.estado.setText(str(e))
             return
@@ -1166,10 +1161,13 @@ class Ventana(QMainWindow):
 
     def quitar_malla(self, escritos, apartado):
         """Quita del script la malla de esos sólidos; la de los demás se queda."""
-        variable, codigo = self.comandos.modelo, self.editor.codigo()
-        for s in escritos:
-            codigo = guion.quitar_malla(codigo, s, variable, apartado)
-        self.editor.poner(codigo)
+        variable = self.comandos.modelo
+        try:
+            codigo, linea = guion.quitar_malla(self.editor.codigo(), escritos, variable, apartado)
+        except ErrorModelo as e:
+            self.estado.setText(str(e))
+            return
+        self.editor.poner(codigo, linea)
         self.poner_apartado(apartado)
         if guion.mallas_aparte(codigo, variable, apartado):
             self.ejecutar("solidos", apartado)

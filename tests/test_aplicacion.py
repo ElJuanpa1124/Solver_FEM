@@ -440,6 +440,181 @@ def test_resaltar_filtrar_y_contar_cuerpos(ventana):
     assert "Cara m.caras(" in v.mensajes.toPlainText() and "de placa)" in v.mensajes.toPlainText()
 
 
+# ---- malla de un solo sólido --------------------------------------------------------------------
+TRES = (
+    "from estructural import ModeloSolido\nm = ModeloSolido()\na = m.caja((0, 0, 0), (1, 1, 1))\n"
+    "b = m.caja((1, 0, 0), (1, 1, 1))\nm.caja((2, 0, 0), (1, 1, 1))\nm.unir_caras(*m.cuerpos)\n"
+)
+
+
+def test_mallas_aparte_en_el_script():
+    codigo = "m = X()\na = m.caja()\nm.analisis('termico')\nm.mallado(1)\nr = m.resolver_termico()\n"
+    uno, _ = guion.insertar(codigo, "m.mallar(a)", "modelo", "m", "termico")
+    dos, _ = guion.insertar(uno, "m.mallado(2)", "modelo", "m", "termico")
+    tres, _ = guion.insertar(dos, "m.mallar(b, m.cuerpos[2])", "modelo", "m", "termico")
+    assert [x for x in tres.split("\n") if ".mal" in x] == [
+        "m.mallado(1)", "m.mallar(a)", "m.mallado(2)", "m.mallar(b, m.cuerpos[2])",
+    ]  # fmt: skip
+    assert guion.mallas_aparte(tres, "m", "termico") == ["a", "b", "m.cuerpos[2]"]
+    assert guion.mallas_aparte(tres, "m", "estructural") == []
+    # La geometría nueva va antes de cualquier malla.
+    nuevo, linea = guion.insertar(tres, "c = m.caja()", "modelo", "m", "geometria")
+    assert linea == 3, nuevo
+
+
+def test_volver_a_mallar_un_solido_conserva_a_los_demas():
+    def mallas(codigo):
+        return [x[2:] for x in codigo.split("\n") if "mallar" in x or "quitar_malla" in x]
+
+    base = "m = X()\na = m.caja()\nm.analisis('termico')\n"
+    c = base
+    for solidos in (["b"], ["b"], ["a"], ["b"]):
+        c, _ = guion.mallar_aparte(c, solidos, "m", "termico")
+    # La primera de b se queda: a usa sus nodos. Repetirla sin nada en medio sí la reemplaza.
+    assert mallas(c) == ["mallar(b)", "mallar(a)", "mallar(b)"]
+    c, _ = guion.quitar_malla(c, ["b"], "m", "termico")
+    assert mallas(c) == ["mallar(b)", "mallar(a)", "quitar_malla(b)"] and guion.mallas_aparte(c, "m", "termico") == ["a"]
+    c, _ = guion.quitar_malla(c, ["a"], "m", "termico")
+    assert guion.mallas_aparte(c, "m", "termico") == []
+    # Lo demás del renglón y los comentarios se quedan.
+    c = base + "m.mallado(5); m.mallar(a); m.refinar(b, 1)  # fino\n"
+    assert guion.quitar_malla(c, ["a"], "m", "termico")[0] == base + "m.mallado(5); m.refinar(b, 1)  # fino\n"
+    c = base + "m.mallado(5); m.mallar(a)  # nota\nr = m.resolver_termico()\n"
+    assert "m.mallado(5)  # nota\n" in guion.quitar_malla(c, ["a"], "m", "termico")[0]
+    # Lo que está antes de los apartados también vale para el otro análisis.
+    c = "m = X()\nm.mallar(a)\nm.analisis('termico')\nm.mallado(1)\nm.analisis('estructural')\nm.mallado(2)\n"
+    nuevo, _ = guion.mallar_aparte(c, ["a"], "m", "estructural")
+    assert nuevo == c + "m.mallar(a)\n"
+    nuevo, _ = guion.quitar_malla(c, ["a"], "m", "estructural")
+    assert guion.mallas_aparte(nuevo, "m", "termico") == ["a"] and not guion.mallas_aparte(nuevo, "m", "estructural")
+    with pytest.raises(ErrorModelo, match="renglón"):
+        guion.mallar_aparte("m = X()\nm.analisis('termico'); t = m.resolver_termico()\n", ["a"], "m", "termico")
+
+
+def opciones(menu):
+    return {a.text(): a for a in menu.actions() if a.text() and not a.isSeparator()}
+
+
+def volumenes(v):
+    return {b[2] for b in v._calculado()["mallas"][0]["bloques"]}
+
+
+def test_clic_derecho_malla_solo_ese_solido(ventana):
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    v = ventana
+    v._cargar(TRES, None), esperar(v)
+    v.poner_apartado("estructural")
+    v.vista.view_xz()
+    v.vista.render()
+
+    def derecho(punto, mover=0):
+        escala, alto = v.vista.devicePixelRatioF(), v.vista.render_window.GetSize()[1]
+        x, y = v.vista._proyectar(np.array([punto], float))[0][0]
+        p = QPointF(x / escala, (alto - 1 - y) / escala)
+        v.menu = None
+        for tipo, q in ((QEvent.MouseButtonPress, p), (QEvent.MouseButtonRelease, p + QPointF(mover, 0))):
+            boton = Qt.RightButton if tipo == QEvent.MouseButtonPress else Qt.NoButton
+            v.app.sendEvent(
+                v.vista, QMouseEvent(tipo, q, v.vista.mapToGlobal(q), Qt.RightButton, boton, Qt.NoModifier)
+            )
+        return v.menu
+
+    assert derecho((0.5, 0, 0.5), 30) is None  # arrastrar no abre el menú
+    v.vista.view_xz()
+    v.vista.render()
+    menu = derecho((1.5, 0, 0.5))
+    assert "senalado" in v.vista.renderer.actors
+    menu.close(), v.app.processEvents()
+    assert "senalado" not in v.vista.renderer.actors
+    opciones(menu)["Mallar solo este sólido"].trigger(), esperar(v)
+    assert v.escena["error"] is None and "m.mallar(b)\n" in v.editor.codigo()
+    assert v.que.currentText() == "Malla" and len(volumenes(v)) == 1 and not v.aviso.isVisible()
+    # Desde la vista de la malla: el que sigue, que no tiene variable, y luego quitar el primero.
+    v.vista.view_xz()
+    v.vista.render()
+    antes = v._calculado()["mallas"][0]
+    opciones(derecho((2.5, 0, 0.5)))["Mallar solo este sólido"].trigger(), esperar(v)
+    assert "m.mallar(m.cuerpos[2])\n" in v.editor.codigo() and len(volumenes(v)) == 2
+    ahora = v._calculado()["mallas"][0]
+    ids = v._modelo()["cuerpos"][1]["ids"]
+
+    def puntos(malla):
+        nodos = np.unique(np.concatenate([c.ravel() for _, c, k in malla["bloques"] if k in ids]))
+        return np.sort(malla["puntos"][nodos].round(9), axis=0)
+
+    assert np.array_equal(puntos(antes), puntos(ahora))
+    # Mallar otra vez b no cambia al vecino, que usa sus nodos; quitarle la malla, tampoco.
+    ids = v._modelo()["cuerpos"][2]["ids"]
+    comando(v, "Refinar una zona", Zona="b", Tamaño="0.1")
+    v.comandos._agregar(), esperar(v)
+    v.mallar_solidos(["b"], "estructural"), esperar(v)
+    otra = v._calculado()["mallas"][0]
+    assert v.escena["error"] is None and len(otra["puntos"]) > 1.5 * len(ahora["puntos"])
+    assert np.array_equal(puntos(otra), puntos(ahora))
+    v.vista.view_xz()
+    v.vista.render()
+    menu = derecho((1.5, 0, 0.5))
+    opciones(menu)["Quitar su malla"].trigger(), esperar(v)
+    assert "m.quitar_malla(b)" in v.editor.codigo() and volumenes(v) == set(ids)
+    assert np.array_equal(puntos(v._calculado()["mallas"][0]), puntos(ahora))
+    # Malla completa los que faltan.
+    v.mallar.trigger(), esperar(v)
+    assert len(volumenes(v)) == 3 and "Se conserva la malla de 1" in v._texto_corrida
+    menu.close()
+
+
+def test_menu_en_el_arbol_y_formularios_con_el_solido(ventana):
+    v = ventana
+    v._cargar(TRES, None), esperar(v)
+    v.poner_apartado("termico")
+    v._rama_cuerpos()[0].setSelected(True)
+    v._menu_del_arbol(v.arbol.visualItemRect(v._rama_cuerpos()[0]).center())
+    m = opciones(v.menu)
+    v.menu.close()
+    assert "Quitar su malla" not in m
+    m["Tamaño de sus elementos..."].trigger()
+    assert v.comandos.entradas[0].text() == "a" and v.lado.currentWidget() is v.comandos
+    v.comandos.entradas[1].setText("0.2")
+    v.comandos._agregar(), esperar(v)
+    v._abrir_menu([0], v.pos())
+    metodos = next(a.menu() for a in v.menu.actions() if a.menu())
+    next(a for a in metodos.actions() if a.text().startswith("Hexaedros ordenados")).trigger()
+    v.menu.close()
+    assert v.comandos.entradas[0].currentText() == "a"
+    v.comandos._agregar(), esperar(v)
+    v._abrir_menu([0], v.pos())
+    opciones(v.menu)["Mallar solo este sólido"].trigger(), esperar(v)
+    v.menu.close()
+    assert v.escena["error"] is None and {t for t, _, _ in v._calculado()["mallas"][0]["bloques"]} == {25}
+    # Un ajuste nuevo no toca lo ya mallado, y volver a mallar el sólido sí lo usa.
+    comando(v, "Dividir aristas", Aristas='m.aristas(a, y="min", z="min")', Divisiones="3")
+    v.comandos._agregar(), esperar(v)
+    assert "Conservan la malla que ya tenían: a." in v.mensajes.toPlainText()
+    exec(compile(v.editor.codigo(), "x", "exec"), {"__name__": "x"})
+    # En la pestaña Geometría se escoge para qué análisis.
+    v.poner_apartado("geometria")
+    v._abrir_menu([0, 1], v.pos())
+    m = opciones(v.menu)
+    v.menu.close()
+    assert "Quitar su malla del análisis térmico" in m and "Quitar su malla del análisis estructural" not in m
+    m["Mallar solo estos 2 sólidos (análisis estructural)"].trigger(), esperar(v)
+    assert v.apartado == "estructural" and len(volumenes(v)) == 2
+    v.poner_apartado("termico")
+    v.quitar_malla(["a"], "termico"), esperar(v)
+    assert "m.mallar(a)" not in v.editor.codigo() and not v._calculado()["mallas"]
+
+
+def test_malla_mezclada_se_dibuja_con_piramides(ventana):
+    v = ventana
+    v._cargar(TRES + "m.mallado(0.5)\nm.estructurar(a, 2, 2, 2)\nm.tetraedros(b)\nm.mallar(b)\n", None), esperar(v)
+    v.poner_apartado("estructural")
+    v.mallar.trigger(), esperar(v)
+    assert {25, 27, 24} <= {t for t, _, _ in v._calculado()["mallas"][0]["bloques"]}
+    assert v.vista._actores["solido"].mapper.dataset.n_cells and v.vista.cuerpo_en(5, 5) is None
+
+
 def test_probar_no_se_queda_esperando_si_falta_el_archivo(ventana, tmp_path):
     from estructural.aplicacion.ventana import _probar
 
@@ -513,140 +688,3 @@ def test_agregar_el_termico_a_un_script_estructural():
         "m = X()", "m.mallado(1)", 'm.analisis("termico")', "m.mallado(5)", "m.temperatura()", "t = m.resolver_termico()",
         'm.analisis("estructural")', "m.aplicar_temperatura(t)", "r = m.resolver()",
     ]  # fmt: skip
-
-
-# ---- malla de un solo sólido --------------------------------------------------------------------
-TRES = (
-    "from estructural import ModeloSolido\nm = ModeloSolido()\na = m.caja((0, 0, 0), (1, 1, 1))\n"
-    "b = m.caja((1, 0, 0), (1, 1, 1))\nm.caja((2, 0, 0), (1, 1, 1))\nm.unir_caras(*m.cuerpos)\n"
-)
-
-
-def test_mallas_aparte_en_el_script():
-    codigo = "m = X()\na = m.caja()\nm.analisis('termico')\nm.mallado(1)\nr = m.resolver_termico()\n"
-    uno, _ = guion.insertar(codigo, "m.mallar(a)", "modelo", "m", "termico")
-    dos, _ = guion.insertar(uno, "m.mallado(2)", "modelo", "m", "termico")
-    tres, _ = guion.insertar(dos, "m.mallar(b, m.cuerpos[2])", "modelo", "m", "termico")
-    assert [x for x in tres.split("\n") if ".mal" in x] == [
-        "m.mallado(1)", "m.mallar(a)", "m.mallado(2)", "m.mallar(b, m.cuerpos[2])",
-    ]  # fmt: skip
-    assert guion.mallas_aparte(tres, "m", "termico") == [("a", 5), ("b", 7), ("m.cuerpos[2]", 7)]
-    assert guion.mallas_aparte(tres, "m", "estructural") == []
-    assert guion.quitar_malla(tres, "a", "m", "termico") == tres.replace("m.mallar(a)\n", "")
-    assert "m.mallar(m.cuerpos[2])\n" in guion.quitar_malla(tres, "b", "m", "termico")
-    # La geometría nueva va antes de cualquier malla.
-    nuevo, linea = guion.insertar(tres, "c = m.caja()", "modelo", "m", "geometria")
-    assert linea == 3, nuevo
-
-
-def opciones(menu):
-    return {a.text(): a for a in menu.actions() if a.text() and not a.isSeparator()}
-
-
-def volumenes(v):
-    return {b[2] for b in v._calculado()["mallas"][0]["bloques"]}
-
-
-def test_clic_derecho_malla_solo_ese_solido(ventana):
-    from PySide6.QtCore import QEvent, QPointF, Qt
-    from PySide6.QtGui import QMouseEvent
-
-    v = ventana
-    v._cargar(TRES, None), esperar(v)
-    v.poner_apartado("estructural")
-    v.vista.view_xz()
-    v.vista.render()
-
-    def derecho(punto, mover=0):
-        escala, alto = v.vista.devicePixelRatioF(), v.vista.render_window.GetSize()[1]
-        x, y = v.vista._proyectar(np.array([punto], float))[0][0]
-        p = QPointF(x / escala, (alto - 1 - y) / escala)
-        v.menu = None
-        for tipo, q in ((QEvent.MouseButtonPress, p), (QEvent.MouseButtonRelease, p + QPointF(mover, 0))):
-            boton = Qt.RightButton if tipo == QEvent.MouseButtonPress else Qt.NoButton
-            v.app.sendEvent(
-                v.vista, QMouseEvent(tipo, q, v.vista.mapToGlobal(q), Qt.RightButton, boton, Qt.NoModifier)
-            )
-        return v.menu
-
-    assert derecho((0.5, 0, 0.5), 30) is None  # arrastrar no abre el menú
-    v.vista.view_xz()
-    v.vista.render()
-    menu = derecho((1.5, 0, 0.5))
-    assert "senalado" in v.vista.renderer.actors
-    menu.close(), v.app.processEvents()
-    assert "senalado" not in v.vista.renderer.actors
-    opciones(menu)["Mallar solo este sólido"].trigger(), esperar(v)
-    assert v.escena["error"] is None and "m.mallar(b)\n" in v.editor.codigo()
-    assert v.que.currentText() == "Malla" and len(volumenes(v)) == 1 and not v.aviso.isVisible()
-    # Desde la vista de la malla: el que sigue, que no tiene variable, y luego quitar el primero.
-    v.vista.view_xz()
-    v.vista.render()
-    antes = v._calculado()["mallas"][0]
-    opciones(derecho((2.5, 0, 0.5)))["Mallar solo este sólido"].trigger(), esperar(v)
-    assert "m.mallar(m.cuerpos[2])\n" in v.editor.codigo() and len(volumenes(v)) == 2
-    ahora = v._calculado()["mallas"][0]
-    ids = v._modelo()["cuerpos"][1]["ids"]
-
-    def puntos(malla):
-        nodos = np.unique(np.concatenate([c.ravel() for _, c, k in malla["bloques"] if k in ids]))
-        return np.sort(malla["puntos"][nodos].round(9), axis=0)
-
-    assert np.array_equal(puntos(antes), puntos(ahora))
-    menu = derecho((1.5, 0, 0.5))
-    opciones(menu)["Quitar su malla"].trigger(), esperar(v)
-    assert "m.mallar(b)" not in v.editor.codigo() and len(volumenes(v)) == 1
-    # Malla completa los que faltan.
-    v.mallar.trigger(), esperar(v)
-    assert len(volumenes(v)) == 3 and "Se conserva la malla de 1" in v._texto_corrida
-    menu.close()
-
-
-def test_menu_en_el_arbol_y_formularios_con_el_solido(ventana):
-    v = ventana
-    v._cargar(TRES, None), esperar(v)
-    v.poner_apartado("termico")
-    v._rama_cuerpos()[0].setSelected(True)
-    v._menu_del_arbol(v.arbol.visualItemRect(v._rama_cuerpos()[0]).center())
-    m = opciones(v.menu)
-    v.menu.close()
-    assert "Quitar su malla" not in m
-    m["Tamaño de sus elementos..."].trigger()
-    assert v.comandos.entradas[0].text() == "a" and v.lado.currentWidget() is v.comandos
-    v.comandos.entradas[1].setText("0.2")
-    v.comandos._agregar(), esperar(v)
-    v._abrir_menu([0], v.pos())
-    metodos = next(a.menu() for a in v.menu.actions() if a.menu())
-    next(a for a in metodos.actions() if a.text().startswith("Hexaedros ordenados")).trigger()
-    v.menu.close()
-    assert v.comandos.entradas[0].currentText() == "a"
-    v.comandos._agregar(), esperar(v)
-    v._abrir_menu([0], v.pos())
-    opciones(v.menu)["Mallar solo este sólido"].trigger(), esperar(v)
-    v.menu.close()
-    assert v.escena["error"] is None and {t for t, _, _ in v._calculado()["mallas"][0]["bloques"]} == {25}
-    # Un ajuste nuevo no toca lo ya mallado, y volver a mallar el sólido sí lo usa.
-    comando(v, "Dividir aristas", Aristas='m.aristas(a, y="min", z="min")', Divisiones="3")
-    v.comandos._agregar(), esperar(v)
-    assert "Conservan la malla que ya tenían: a." in v.mensajes.toPlainText()
-    exec(compile(v.editor.codigo(), "x", "exec"), {"__name__": "x"})
-    # En la pestaña Geometría se escoge para qué análisis.
-    v.poner_apartado("geometria")
-    v._abrir_menu([0, 1], v.pos())
-    m = opciones(v.menu)
-    v.menu.close()
-    assert "Quitar su malla del análisis térmico" in m and "Quitar su malla del análisis estructural" not in m
-    m["Mallar solo estos 2 sólidos (análisis estructural)"].trigger(), esperar(v)
-    assert v.apartado == "estructural" and len(volumenes(v)) == 2
-    v.poner_apartado("termico")
-    v.quitar_malla(["a"], "termico"), esperar(v)
-    assert "m.mallar(a)" not in v.editor.codigo() and not v._calculado()["mallas"]
-
-
-def test_malla_mezclada_se_dibuja_con_piramides(ventana):
-    v = ventana
-    v._cargar(TRES + "m.mallado(0.5)\nm.estructurar(a, 2, 2, 2)\nm.tetraedros(b)\nm.mallar(b)\n", None), esperar(v)
-    v.poner_apartado("estructural")
-    v.mallar.trigger(), esperar(v)
-    assert {25, 27, 24} <= {t for t, _, _ in v._calculado()["mallas"][0]["bloques"]}
-    assert v.vista._actores["solido"].mapper.dataset.n_cells and v.vista.cuerpo_en(5, 5) is None
