@@ -58,7 +58,6 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
-from ..conversion import convertir
 from ..errores import ModelError
 from ..salida import carpeta_de
 from . import catalogo, guion
@@ -480,15 +479,7 @@ class Ventana(QMainWindow):
         if not ejemplo:
             QSettings().setValue("folder", str(ruta.parent))
         # Un ejemplo se abre como modelo nuevo, para no cambiar el original.
-        nuevo = convertir(codigo)
-        self._cargar(nuevo, None if ejemplo else ruta, salto)
-        if nuevo != codigo:
-            self._en_disco = codigo
-            self.editor.document().setModified(True)
-            self._renglon(
-                "◆ This script used the Spanish commands of version 0.5; they were converted to English. The file does not "
-                "change until you save it"
-            )
+        self._cargar(codigo, None if ejemplo else ruta, salto)
 
     def _pedir_ruta(self, titulo, inicio, filtro, sufijo):
         """Pide dónde guardar. Pregunta antes de reemplazar también si se agrega la extensión."""

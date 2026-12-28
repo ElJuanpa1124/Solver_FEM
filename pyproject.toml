@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "myonx"
-version = "0.6.0"
+version = "0.6.3"
 description = "Thermomechanical structural analysis with finite elements"
 requires-python = ">=3.12"
 dependencies = ["numpy", "scipy", "pyamg", "gmsh>=4.15,<5"]

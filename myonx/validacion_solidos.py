@@ -54,9 +54,9 @@ def kattan_15_1():
         *_filas("u4", r.u[3], [-0.0127e-5, 0.6078e-5, 0.0056e-5], 5e-10),
         *_filas("R1", r.reactions[0], [-31.3296, -5.3492, -9.3286], 5e-5),
         *_filas("R2", r.reactions[1], [30.7045, -4.0258, -3.0777], 5e-5),
-        *_filas("esfuerzo1", s[0], [1472.8, 3436.5, 1472.8, -20.5, 9.0, 0], 0.05),
-        *_filas("esfuerzo2", s[1], [6.4, 2769.4, 710.2, -12.9, 13.4, -70.4], 0.05),
-        *_filas("esfuerzo5", s[4], [9.6, 2794.1, 794.5, 0, 0, 220.4], 0.05),
+        *_filas("stress1", s[0], [1472.8, 3436.5, 1472.8, -20.5, 9.0, 0], 0.05),
+        *_filas("stress2", s[1], [6.4, 2769.4, 710.2, -12.9, 13.4, -70.4], 0.05),
+        *_filas("stress5", s[4], [9.6, 2794.1, 794.5, 0, 0, 220.4], 0.05),
     ]
 
 
@@ -268,7 +268,7 @@ def torsion():
     M = np.cross(r.mesh.nodes, r.reactions).sum(0)
     m.close()
     return [
-        *_rel("giro", giro, T * L / (G * J), 0.005),
+        *_rel("rotation", giro, T * L / (G * J), 0.005),
         *_rel("reaction moment", M[0], -T, 1e-6),
         *_rel("maximum shear", r.at((L / 2, R, 0), "vm") / math.sqrt(3), T * R / J, 0.02),
     ]
@@ -305,7 +305,7 @@ def peso_propio():
     u, s, R = r.values(m.faces(z="min"), "uz")[1].mean(), r.values(m.faces(z="max"), "sz")[1].mean(), r.reaction(m.faces(z="max"))
     m.close()
     return [
-        *_rel("alargamiento", -u, rho * g * L**2 / (2 * E), 1e-6),
+        *_rel("elongation", -u, rho * g * L**2 / (2 * E), 1e-6),
         *_rel("sz at the top", s, rho * g * L, 1e-3),
         *_rel("reaction", R[2], rho * g * L, 1e-9),
     ]
@@ -324,6 +324,6 @@ def presion_agua():
     f, M = r.forces.sum(0), np.cross(r.mesh.nodes, r.forces).sum(0)
     m.close()
     return [
-        *_rel("empuje", f[0], g * H**2 / 2 * b, 1e-9),
+        *_rel("thrust", f[0], g * H**2 / 2 * b, 1e-9),
         *_rel("base moment", M[1], g * H**3 / 6 * b, 1e-9),
     ]

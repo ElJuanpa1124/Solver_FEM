@@ -48,7 +48,7 @@ def kattan_5_1():
         *_filas("R1", r.reaction(1)[:2], [-5, 1.25], 5e-5),
         *_filas("R2", r.reaction(2)[1:2], [8.75], 5e-5),
         *_filas("stress", map(r.stress, (1, 2)), [5.8333e4, -1.5023e4], 0.5),
-        *_filas("esfuerzo3", [r.stress(3)], [-1.0516e5], 5),
+        *_filas("stress3", [r.stress(3)], [-1.0516e5], 5),
     ]
 
 
@@ -118,7 +118,7 @@ def kattan_7_1():
     vm = [1, 5, 7, 11]
     return [
         *_filas("u2", r.displacement(2)[[1, 5]], [-0.9259e-3, -0.1984e-3], 5e-8),
-        *_filas("giro3", r.displacement(3)[5:], [0.7937e-3], 5e-8),
+        *_filas("rotation3", r.displacement(3)[5:], [0.7937e-3], 5e-8),
         *_filas("R1", r.reaction(1)[[1, 5]], [13.75, 15], 5e-5),
         *_filas("R3", r.reaction(3)[1:2], [6.25], 5e-5),
         *_filas("f1", r.forces(1)[vm], [13.75, 15, -13.75, 12.5], 5e-5),
@@ -141,7 +141,7 @@ def kattan_7_2():
     vm = [1, 5, 7, 11]
     # El libro redondea el momento equivalente 28/3 a 9.333, y eso mueve la quinta cifra.
     return [
-        *_filas("giro", [r.displacement(n)[5] for n in (1, 2, 3)], [0.0027, -0.0054, 0.0039], 5e-5),
+        *_filas("rotation", [r.displacement(n)[5] for n in (1, 2, 3)], [0.0027, -0.0054, 0.0039], 5e-5),
         *_filas("f1", r.forces(1)[vm], [-1.8937, 0, 1.8937, -5.6810], 5e-4),
         *_filas("f2", r.forces(2)[vm], [13.3913, 5.6810, 14.6087, -8.1157], 5e-4),
         *_filas("f3", r.forces(3)[vm], [6.0867, 8.1157, -6.0867, 4.0578], 5e-4),
@@ -207,7 +207,7 @@ def kattan_9_1():
     u = r.displacement(1)
     return [
         *_filas("uz1", u[2:3], [-0.0033], 5e-5),
-        *_filas("|giro1|", abs(u[3:5]), [0.0010, 0.0010], 5e-5),
+        *_filas("|rotation1|", abs(u[3:5]), [0.0010, 0.0010], 5e-5),
         *_filas("Rz", [r.reaction(n)[2] for n in (2, 3, 4)], [10.7937, -1.5874, 10.7937], 5e-5),
         *_filas("|torsion|", [abs(v[3]) for v in f], [1.0189, 0, 1.0189], 5e-5),
         *_filas("|M| at 1", [abs(v[4]) for v in f], [11.3984, 14.6788, 11.3984], 5e-5),
@@ -271,7 +271,7 @@ def viga_simple():
     r = m.solve()
     d, Iz = r.diagram(1, 3), 0.2 * 0.4**3 / 12
     return [
-        *_exacto("flecha", d["v"][1], -5 * q * L**4 / (384 * E * Iz)),
+        *_exacto("deflection", d["v"][1], -5 * q * L**4 / (384 * E * Iz)),
         *_exacto("moment", d["Mz"][1], q * L**2 / 8),
         *_exacto("maximum stress", r.stress(1)[1], q * L**2 / 8 * 0.2 / Iz),
     ]

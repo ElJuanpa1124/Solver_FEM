@@ -62,7 +62,7 @@ jobs:
           $menu, $anterior = "$programas/Myon-X", "$programas/Análisis estructural"
           # La segunda vez actualiza: debe borrar las bibliotecas que ya no existen.
           foreach ($vez in 1, 2) {
-            $p = Start-Process dist/instalar-myon-x.exe -PassThru -Wait -ArgumentList `
+            $p = Start-Process dist/Myon-X-setup.exe -PassThru -Wait -ArgumentList `
               "/CURRENTUSER", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
             if ($p.ExitCode -ne 0) { throw "el instalador falló (código $($p.ExitCode))" }
             if ($vez -eq 1) {
@@ -78,6 +78,10 @@ jobs:
           if (-not (Test-Path "$destino/_internal/docs/guia.md")) { throw "falta la guía" }
           foreach ($r in "$destino/Estructural App.exe", "$destino/estructural.exe", $anterior) { if (Test-Path $r) { throw "queda $r" } }
           if (-not (Get-ChildItem $menu -Recurse -Filter *.lnk)) { throw "falta el acceso en el menú de inicio" }
+          # El acceso del escritorio usa el logo del repositorio, con un archivo propio.
+          $acceso = Join-Path ([Environment]::GetFolderPath("Desktop")) "Myon-X.lnk"
+          $icono = (New-Object -ComObject WScript.Shell).CreateShortcut($acceso).IconLocation -replace ",0$"
+          if ((Get-FileHash $icono).Hash -ne (Get-FileHash recursos/logo.ico).Hash) { throw "el acceso usa otro icono: $icono" }
           & "$destino/myonx.exe" ejemplos/parametric_truss.py
           $p = Start-Process "$destino/Myon-X.exe" -PassThru -Wait -ArgumentList `
             "--probar", "`"$(Resolve-Path ejemplos/pressurized_tube.py)`"", "`"$(Resolve-Path capturas)/instalado.png`""
@@ -87,8 +91,8 @@ jobs:
           if (Test-Path "$destino/myonx.exe") { throw "la desinstalación no borró el programa" }
       - uses: actions/upload-artifact@v7
         with:
-          name: instalador-windows
-          path: dist/instalar-myon-x.exe
+          name: windows-installer
+          path: dist/Myon-X-setup.exe
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         if: always()

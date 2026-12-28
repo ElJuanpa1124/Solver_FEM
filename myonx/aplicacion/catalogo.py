@@ -69,8 +69,7 @@ ACOPLAR = "Temperature mapping"
 C = Campo
 _eje = C("Axis", "opcion", '"z"', opciones=('"x"', '"y"', '"z"'), ayuda="Direction of the axis of revolution.")
 _tiempo = "Accepts a number, a table [(time, value), ...] or a function of time."
-_propiedad = ("A constant value, or a file with the property at several temperatures. "
-              "Values between two temperatures are interpolated linearly.")
+_propiedad = "A constant value, or the property at several temperatures, from a table or a file."
 _libre = C("Stress-free temperature", defecto="20", clave="stress_free",
            ayuda="Reference temperature at which the solid has no thermal strain.")
 _instante = C("Time point", clave="time", opcional=True,
@@ -161,8 +160,8 @@ SOLIDO = [
     Comando(
         "Materials", "Define or edit a material", "material",
         (C("Name", "nombre_material", "steel", ayuda="Choose an existing material to edit it, or type a new name."),
-         C("Young's modulus E", "propiedad", "200e9", "E", opcional=True, ayuda=_propiedad),
-         C("Poisson's ratio", "propiedad", "0.3", "nu", opcional=True, ayuda=_propiedad),
+         C("Young's modulus E", "propiedad", "", "E", opcional=True, ayuda=_propiedad),
+         C("Poisson's ratio", "propiedad", "", "nu", opcional=True, ayuda=_propiedad),
          C("Density", "propiedad", "", "density", opcional=True, ayuda=_propiedad),
          C("Thermal conductivity", "propiedad", "", "conductivity", opcional=True, ayuda=_propiedad),
          C("Specific heat", "propiedad", "", "specific_heat", opcional=True, ayuda=_propiedad),
@@ -171,8 +170,8 @@ SOLIDO = [
            ayuda="Temperature from which the secant expansion coefficient was measured. Empty: the stress-free "
            "temperature.")),
         lugar="material",
-        nota="The same material serves the thermal and the structural analysis. Leave empty the properties you do not "
-        "use. In file mode, each property is read from a text file with temperature-value points.",
+        nota="Press Edit... to define each property: a value, a table or a file with temperature-value points. ✓ marks the "
+        "ones that are ready; leave the others undefined. The same material serves the thermal and the structural analysis.",
     ),
     Comando("Materials", "Assign to bodies", "assign", (C("Material", "material"), C("Bodies", "bodies")),
             nota="Assigns a material to bodies for every analysis. With a single material this is not needed."),

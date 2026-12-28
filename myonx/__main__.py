@@ -9,7 +9,6 @@ import traceback
 from pathlib import Path
 
 from . import ModelError, __version__, validacion
-from .conversion import admitir_importacion, convertir
 
 
 def main(argv=None):
@@ -34,15 +33,8 @@ def main(argv=None):
             return 1
         # Como hace Python: el modelo puede importar archivos de su carpeta.
         sys.path.insert(0, str(file.parent))
-        admitir_importacion()  # otros archivos suyos pueden usar los nombres de la versión 0.5
         try:
-            codigo = file.read_text(encoding="utf-8-sig")
-            nuevo = convertir(codigo)
-            if nuevo == codigo:
-                runpy.run_path(str(file), run_name="__main__")
-            else:
-                print("Note: this script uses the Spanish commands of version 0.5; it runs converted to English")
-                exec(compile(nuevo, str(file), "exec"), {"__name__": "__main__", "__file__": str(file)})
+            runpy.run_path(str(file), run_name="__main__")
         except ModelError as e:
             print(f"Error in the model: {e}", file=sys.stderr)
             return 1

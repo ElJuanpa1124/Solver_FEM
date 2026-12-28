@@ -7,7 +7,7 @@ PASS  Kattan 5.1: plane truss (9 values)
         R2[1]                                 8.75  reference         8.75
         stress[1]                          58333.3  reference        58333
         stress[2]                         -15023.1  reference       -15023
-        esfuerzo3[1]                       -105162  reference      -105160
+        stress3[1]                         -105162  reference      -105160
 PASS  Kattan 5.2: plane truss with an inclined support (14 values)
         u2[1]                          0.000605253  reference    0.0006053
         u2[2]                          0.000158956  reference     0.000159
@@ -42,7 +42,7 @@ PASS  Kattan 6.1: space truss (15 values)
 PASS  Kattan 7.1: beam with a point load (14 values)
         u2[1]                         -0.000925926  reference   -0.0009259
         u2[2]                         -0.000198413  reference   -0.0001984
-        giro3[1]                       0.000793651  reference    0.0007937
+        rotation3[1]                       0.000793651  reference    0.0007937
         R1[1]                                13.75  reference        13.75
         R1[2]                                   15  reference           15
         R3[1]                                 6.25  reference         6.25
@@ -55,9 +55,9 @@ PASS  Kattan 7.1: beam with a point load (14 values)
         f2[3]                                 6.25  reference         6.25
         f2[4]                           4.0766e-15  reference            0
 PASS  Kattan 7.2: continuous beam with a distributed load (15 values)
-        giro[1]                         0.00270531  reference       0.0027
-        giro[2]                        -0.00541063  reference      -0.0054
-        giro[3]                         0.00386473  reference       0.0039
+        rotation[1]                         0.00270531  reference       0.0027
+        rotation[2]                        -0.00541063  reference      -0.0054
+        rotation[3]                         0.00386473  reference       0.0039
         f1[1]                             -1.89372  reference      -1.8937
         f1[2]                         -6.93889e-18  reference            0
         f1[3]                              1.89372  reference       1.8937
@@ -122,8 +122,8 @@ PASS  Kattan 8.2: plane frame with a distributed load (18 values)
         f2[6]                             -13.1961  reference     -13.1965
 PASS  Kattan 9.1: grid (15 values)
         uz1[1]                         -0.00331139  reference      -0.0033
-        |giro1|[1]                     0.000970381  reference        0.001
-        |giro1|[2]                     0.000970381  reference        0.001
+        |rotation1|[1]                     0.000970381  reference        0.001
+        |rotation1|[2]                     0.000970381  reference        0.001
         Rz[1]                              10.7937  reference      10.7937
         Rz[2]                             -1.58739  reference      -1.5874
         Rz[3]                              10.7937  reference      10.7937
@@ -166,7 +166,7 @@ PASS  Exact: cantilever with shear deformation and triangular load (3 values)
         uz                              0.00132344  reference   0.00132344
         Mz at support                        -3000  reference        -3000
 PASS  Exact: simply supported beam, midspan deflection and moment (3 values)
-        flecha                        -0.000395508  reference -0.000395508
+        deflection                        -0.000395508  reference -0.000395508
         moment                               22500  reference        22500
         maximum stress                 4.21875e+06  reference  4.21875e+06
 PASS  Exact: fixed-hinged beam (3 values)
@@ -186,24 +186,24 @@ PASS  Kattan 15.1: plate with five linear tetrahedra (30 values)
         R2[1]                              30.7045  reference      30.7045
         R2[2]                             -4.02583  reference      -4.0258
         R2[3]                             -3.07765  reference      -3.0777
-        esfuerzo1[1]                       1472.79  reference       1472.8
-        esfuerzo1[2]                       3436.51  reference       3436.5
-        esfuerzo1[3]                       1472.79  reference       1472.8
-        esfuerzo1[4]                      -20.5179  reference        -20.5
-        esfuerzo1[5]                        8.9671  reference            9
-        esfuerzo1[6]                             0  reference            0
-        esfuerzo2[1]                       6.39222  reference          6.4
-        esfuerzo2[2]                       2769.42  reference       2769.4
-        esfuerzo2[3]                        710.23  reference        710.2
-        esfuerzo2[4]                      -12.8653  reference        -12.9
-        esfuerzo2[5]                       13.3633  reference         13.4
-        esfuerzo2[6]                      -70.3549  reference        -70.4
-        esfuerzo5[1]                       9.63597  reference          9.6
-        esfuerzo5[2]                       2794.07  reference       2794.1
-        esfuerzo5[3]                       794.483  reference        794.5
-        esfuerzo5[4]                   1.09463e-12  reference            0
-        esfuerzo5[5]                   1.36828e-13  reference            0
-        esfuerzo5[6]                       220.378  reference        220.4
+        stress1[1]                         1472.79  reference       1472.8
+        stress1[2]                         3436.51  reference       3436.5
+        stress1[3]                         1472.79  reference       1472.8
+        stress1[4]                        -20.5179  reference        -20.5
+        stress1[5]                          8.9671  reference            9
+        stress1[6]                               0  reference            0
+        stress2[1]                         6.39222  reference          6.4
+        stress2[2]                         2769.42  reference       2769.4
+        stress2[3]                          710.23  reference        710.2
+        stress2[4]                        -12.8653  reference        -12.9
+        stress2[5]                         13.3633  reference         13.4
+        stress2[6]                        -70.3549  reference        -70.4
+        stress5[1]                         9.63597  reference          9.6
+        stress5[2]                         2794.07  reference       2794.1
+        stress5[3]                         794.483  reference        794.5
+        stress5[4]                     1.09463e-12  reference            0
+        stress5[5]                     1.36828e-13  reference            0
+        stress5[6]                         220.378  reference        220.4
 PASS  Exact: uniform stress in an irregular mesh of tet4 (4 values)
         maximum error of u                       0  reference            0
         minimum and maximum sx[1]                1  reference            1
@@ -270,7 +270,7 @@ PASS  Lamé: nearly incompressible tube, nu = 0.4999 (linear hexahedra) (2 value
 PASS  NAFEMS LE10: elliptic thick plate under pressure (1 values)
         sy at D                       -5.41902e+06  reference    -5.38e+06
 PASS  Bar in torsion with a moment on its face (3 values)
-        giro                            0.00264842  reference   0.00264834
+        rotation                            0.00264842  reference   0.00264834
         reaction moment                      -5000  reference        -5000
         maximum shear                  2.53912e+07  reference  2.54648e+07
 PASS  Two-material bar with bonded faces (5 values)
@@ -280,11 +280,11 @@ PASS  Two-material bar with bonded faces (5 values)
         sx[3]                                    1  reference            1
         sx[4]                                    1  reference            1
 PASS  Hanging column under self-weight (3 values)
-        alargamiento                   1.92521e-05  reference  1.92521e-05
+        elongation                   1.92521e-05  reference  1.92521e-05
         sz at the top                       770085  reference       770085
         reaction                            770085  reference       770085
 PASS  Water pressure on a wall (variable load) (2 values)
-        empuje                               44145  reference        44145
+        thrust                               44145  reference        44145
         base moment                          44145  reference        44145
 PASS  Two-material wall with convection on both faces (4 values)
         T at the interface                 172.574  reference      172.574

@@ -88,6 +88,7 @@ def cuantos(texto):
         # compile rechaza lo que ast.parse deja pasar, como un argumento con nombre repetido.
         arbol = compile(f"f({texto}\n)", "field", "eval", ast.PyCF_ONLY_AST)
         compile(f"f({texto}\n)", "field", "eval")
+        compile(f"f({texto})", "field", "eval")  # un comentario al final se comería el paréntesis
     except (SyntaxError, ValueError):
         return 0
     f = arbol.body

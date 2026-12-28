@@ -1,4 +1,4 @@
-"""Ventana con la curva de una propiedad según la temperatura, tal como la usa el programa."""
+"""Gráfica de una propiedad según la temperatura, tal como la usa el programa."""
 
 from __future__ import annotations
 
@@ -7,16 +7,7 @@ import math
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import (
-    QAbstractItemView,
-    QDialog,
-    QHBoxLayout,
-    QLabel,
-    QTableWidget,
-    QTableWidgetItem,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QWidget
 
 from ..archivos import PROPIEDADES
 
@@ -115,33 +106,3 @@ class Grafica(QWidget):
             p.setPen(TINTA)
             p.drawText(caja, Qt.AlignCenter, texto)
         p.end()
-
-
-class VentanaCurva(QDialog):
-    def __init__(self, padre, curva, archivo):
-        super().__init__(padre)
-        self.setWindowTitle(f"{PROPIEDADES[curva.propiedad][1]} - {archivo}")
-        self.setAttribute(Qt.WA_DeleteOnClose)
-        ut, uy = curva.unidades
-        t = self.tabla = QTableWidget(len(curva.T), 2)
-        t.setHorizontalHeaderLabels([f"T [{ut}]" if ut else "T", f"Value [{uy}]" if uy else "Value"])
-        t.verticalHeader().hide()
-        t.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        for i, par in enumerate(zip(curva.T, curva.y)):
-            for j, v in enumerate(par):
-                t.setItem(i, j, QTableWidgetItem(f"{v:.8g}"))
-        t.setMaximumWidth(230)
-        nota = QLabel(
-            "Linear interpolation between points. The dashed line is the value used outside the range of the file. Move the "
-            "cursor over the plot to read values."
-        )
-        nota.setWordWrap(True)
-        nota.setStyleSheet("color: #5d6875;")
-        fila = QHBoxLayout()
-        self.grafica = Grafica(curva)
-        fila.addWidget(self.grafica, 1)
-        fila.addWidget(t)
-        c = QVBoxLayout(self)
-        c.addLayout(fila, 1)
-        c.addWidget(nota)
-        self.resize(780, 440)

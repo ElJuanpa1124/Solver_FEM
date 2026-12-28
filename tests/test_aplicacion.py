@@ -13,7 +13,6 @@ from myonx.geometria import SolidModel
 from myonx.model import FrameModel
 
 EJEMPLOS = Path(__file__).parent.parent / "ejemplos"
-VIEJOS = Path(__file__).parent / "scripts_0_5"
 
 
 # ---- cambios al texto del script ------------------------------------------------------
@@ -144,6 +143,9 @@ def test_modelar_y_resolver_con_la_ventana(ventana):
     comando(v, "Box", Dimensions="4, 1, 1")
     v.comandos._agregar(), esperar(v)
     comando(v, "Define or edit a material")
+    d = editar(v, "Young's modulus E")
+    d.valor.setText("200e9")
+    d.aceptar()
     v.comandos._agregar(), esperar(v)
     # Clic en la cara de enfrente: la vista mira desde +x.
     v.vista.view_yz()
@@ -633,6 +635,13 @@ def test_poner_material_reemplaza_o_agrega():
     assert guion.leer_material(codigo, "m", "b") is None
 
 
+def editar(v, etiqueta):
+    """Abre la ventana de una propiedad desde su renglón."""
+    campo(v, etiqueta).editar.click()
+    assert v.comandos.dialogo.isVisible()
+    return v.comandos.dialogo
+
+
 def test_material_constante_y_desde_archivo(ventana, tmp_path, monkeypatch):
     v = ventana
     (tmp_path / "datos").mkdir()
@@ -643,43 +652,113 @@ def test_material_constante_y_desde_archivo(ventana, tmp_path, monkeypatch):
     v.abrir(ruta), esperar(v)
     comando(v, "Define or edit a material")
     # Los materiales solo se definen en Geometría.
-    k = v.comandos.comando
-    assert k.apartados == ("geometria",)
+    assert v.comandos.comando.apartados == ("geometria",)
     e = campo(v, "Young's modulus E")
-    assert e.botones.isHidden()
-    e.modo.setCurrentText("From file")
-    e._ver()
-    assert "choose a file" in v.comandos.error.text()
-    monkeypatch.setattr("myonx.aplicacion.formulario.QFileDialog.getOpenFileName", lambda *a: (str(archivo), ""))
-    e.buscar.click()
-    assert e.entrada.text() == "datos/E.csv" and not v.comandos.error.isVisible()
-    e.ver.click()
-    assert e.ventana.isVisible() and e.ventana.tabla.rowCount() == 2 and "Young" in e.ventana.windowTitle()
+    assert e.text() == "" and e.marca.text() == ""
+    v.comandos._agregar()
+    assert "at least one property" in v.comandos.error.text()
+    d = editar(v, "Young's modulus E")
+    assert "steel" in d.windowTitle() and not d.quitar.isEnabled()
+    d.modo.setCurrentText("From file")
+    d.aceptar()
+    assert d.isVisible() and "Enter the property" in d.error.text()
+    monkeypatch.setattr("myonx.aplicacion.propiedad.QFileDialog.getOpenFileName", lambda *a: (str(archivo), ""))
+    d.buscar.click()
+    assert d.ruta.text() == "datos/E.csv" and not d.error.isVisible()
+    assert d.puntos.rowCount() == 2 and d.puntos.horizontalHeaderItem(1).text() == "Value [Pa]"
+    assert d.grafica.curva.y == (200e9, 170e9)
     v.app.processEvents()
-    e.ventana.close()
-    # Un archivo de otra propiedad se rechaza con una explicación.
+    d.aceptar()
+    assert not d.isVisible() and e.text() == '"datos/E.csv"' and e.marca.text() == "✓"
+    # Un archivo de otra propiedad se rechaza con una explicación, y cancelar no cambia nada.
     otra = campo(v, "Density")
-    otra.modo.setCurrentText("From file")
-    otra.entrada.setText("datos/E.csv")
-    otra.ver.click()
-    assert "YOUNGS_MODULUS" in v.comandos.error.text()
+    d = editar(v, "Density")
+    d.modo.setCurrentText("From file")
+    d.ruta.setText("datos/E.csv")
+    d.aceptar()
+    assert d.isVisible() and "YOUNGS_MODULUS" in d.error.text()
+    d.reject()
+    assert otra.text() == "" and otra.marca.text() == ""
     # La plantilla se puede leer tal como se guarda.
     plantilla = tmp_path / "rho.csv"
-    monkeypatch.setattr("myonx.aplicacion.formulario.QFileDialog.getSaveFileName", lambda *a: (str(plantilla), ""))
-    otra.muestra.click()
-    assert otra.entrada.text() == "rho.csv" and otra._leer()
+    monkeypatch.setattr("myonx.aplicacion.propiedad.QFileDialog.getSaveFileName", lambda *a: (str(plantilla), ""))
+    d = editar(v, "Density")
+    d.modo.setCurrentText("From file")
+    d.muestra.click()
+    assert d.puntos.rowCount() == 3
+    d.aceptar()
+    assert otra.text() == '"rho.csv"'
     v.comandos._agregar(), esperar(v)
     assert v.escena["error"] is None, v.escena["error"]
-    assert 'm.material("steel", E="datos/E.csv", nu=0.3, density="rho.csv")\n' in v.editor.codigo()
+    assert 'm.material("steel", E="datos/E.csv", density="rho.csv")\n' in v.editor.codigo()
     # Editarlo desde el modelo parte de lo que tiene y reemplaza su línea.
     v._editar_material("steel")
-    e = campo(v, "Young's modulus E")
-    assert e.modo.currentText() == "From file" and e.entrada.text() == "datos/E.csv"
-    e.modo.setCurrentText("Constant")
-    e.entrada.setText("210e9")
+    d = editar(v, "Young's modulus E")
+    assert d.modo.currentText() == "From file" and d.ruta.text() == "datos/E.csv"
+    d.modo.setCurrentText("Constant")
+    d.valor.setText("-210e9")
+    d.aceptar()
+    assert d.isVisible() and "greater than zero" in d.error.text()
+    d.valor.setText("210e9")
+    d.aceptar()
     v.comandos._agregar(), esperar(v)
     codigo = v.editor.codigo()
-    assert codigo.count("m.material(") == 1 and 'E=210e9, nu=0.3, density="rho.csv"' in codigo
+    assert codigo.count("m.material(") == 1 and 'E=210e9, density="rho.csv"' in codigo
+    # Si el archivo desaparece, la palomita cambia por un aviso.
+    plantilla.unlink()
+    v.ejecutar("geometria"), esperar(v)
+    assert campo(v, "Density").marca.text() == "⚠" and campo(v, "Young's modulus E").marca.text() == "✓"
+
+
+def test_propiedad_en_tabla(ventana):
+    from PySide6.QtWidgets import QTableWidgetItem
+
+    v = ventana
+    base = "from myonx import SolidModel\nm = SolidModel()\nT1 = 400\nc = m.box((0, 0, 0), (1, 1, 1))\n"
+    v._cargar(base + 'm.material("steel", E=[(20, 2e11), (T1, 1.7e11)], nu=0.3)\n', None), esperar(v)
+    v._editar_material("steel")
+    e = campo(v, "Young's modulus E")
+    # Una tabla con variables del script se conserva como está escrita.
+    d = editar(v, "Young's modulus E")
+    assert d.modo.currentText() == "Table" and d.puntos.item(1, 0).text() == "T1" and not d.error.isVisible()
+    d.aceptar()
+    assert e.text() == "[(20, 2e11), (T1, 1.7e11)]" and e.marca.text() == "✓"
+    d = editar(v, "Young's modulus E")
+    d.puntos.setItem(1, 0, QTableWidgetItem("10"))
+    assert "increasing order" in d.error.text()
+    d.aceptar()
+    assert d.isVisible()
+    d.puntos.setItem(1, 0, QTableWidgetItem("300"))
+    assert d.grafica.curva.T == (20, 300) and d.puntos.rowCount() == 3
+    d.puntos.setItem(2, 0, QTableWidgetItem("500"))
+    d.aceptar()
+    assert d.isVisible() and "Every row" in d.error.text()
+    d.puntos.setItem(2, 1, QTableWidgetItem("1.5e11"))
+    d.aceptar()
+    assert e.text() == "[(20, 2e11), (300, 1.7e11), (500, 1.5e11)]"
+    # Una coma decimal no se convierte en dos valores, ni un comentario se come el resto de la línea.
+    d = editar(v, "Young's modulus E")
+    d.puntos.setItem(0, 0, QTableWidgetItem("T1"))
+    d.puntos.setItem(0, 1, QTableWidgetItem("1,5"))
+    d.aceptar()
+    assert d.isVisible() and "'1,5'" in d.error.text()
+    d.modo.setCurrentText("Constant")
+    d.valor.setText("2e11 # acero")
+    d.aceptar()
+    assert d.isVisible() and "cannot interpret" in d.error.text()
+    d.reject()
+    # Lo que no se puede leer se marca, sin perder las demás propiedades.
+    for malo in ('"\\0E.csv"', "1j", "9" * 400, "{[]: 1}"):
+        e.poner(malo)
+        assert e.marca.text() == "⚠" and e.text() == malo
+    e.poner("[(20, 2e11), (300, 1.7e11), (500, 1.5e11)]")
+    # Quitar la deja sin definir.
+    d = editar(v, "Poisson's ratio")
+    assert d.valor.text() == "0.3"
+    d.quitar.click()
+    assert campo(v, "Poisson's ratio").marca.text() == ""
+    v.comandos._agregar(), esperar(v)
+    assert 'm.material("steel", E=[(20, 2e11), (300, 1.7e11), (500, 1.5e11)])' in v.editor.codigo()
 
 
 def test_no_reemplaza_un_material_sin_mostrarlo(ventana):
@@ -690,7 +769,7 @@ def test_no_reemplaza_un_material_sin_mostrarlo(ventana):
     comando(v, "Define or edit a material")
     assert campo(v, "Young's modulus E").text() == "210e3"
     assert campo(v, "Thermal expansion").text() == "[(20, 1e-5), (90, 2e-5)]"
-    campo(v, "Specific heat").entrada.setText("460")
+    campo(v, "Specific heat").poner("460")
     v.comandos._agregar(), esperar(v)
     assert 'm.material("steel", E=210e3, nu=0.28, specific_heat=460, expansion=[(20, 1e-5), (90, 2e-5)])' in v.editor.codigo()
     # Si cambió en el script después de cargarlo, primero se muestra.
@@ -704,7 +783,7 @@ def test_no_reemplaza_un_material_sin_mostrarlo(ventana):
     antes = v.editor.codigo()
     v._editar_material("alu")
     assert campo(v, "Young's modulus E").text() == ""
-    campo(v, "Young's modulus E").entrada.setText("1")
+    campo(v, "Young's modulus E").poner("1")
     v.comandos._agregar()
     assert v.editor.codigo() == antes and "edit it there" in v.comandos.error.text()
 
@@ -750,19 +829,6 @@ def test_carpeta_de_resultados_y_archivo_termico(ventana, tmp_path):
     v.poner_apartado("geometria")
     v.pasar.trigger()
     assert campo(v, "Results file").text().endswith("thermal_thermal.myx")
-
-
-@pytest.mark.parametrize("nombre", ["disco_de_freno", "malla_por_metodos", "portico_3d"])
-def test_abre_scripts_de_la_version_en_espanol(ventana, tmp_path, nombre):
-    v = ventana
-    viejo = (VIEJOS / f"{nombre}.py").read_bytes()
-    ruta = tmp_path / "viejo.py"
-    ruta.write_bytes(viejo)
-    v.abrir(ruta), esperar(v)
-    assert v.escena["error"] is None, v.escena["error"]
-    assert "converted to English" in v.mensajes.toPlainText() and v.editor.document().isModified()
-    assert ruta.read_bytes() == viejo
-    assert v.guardar() and b"from myonx" in ruta.read_bytes()
 
 
 def test_descripciones_al_dejar_el_cursor(ventana):

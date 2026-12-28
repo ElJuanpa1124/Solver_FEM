@@ -7,6 +7,7 @@ import html
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -22,11 +23,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..archivos import PROPIEDADES, leer_propiedad, plantilla
+from ..archivos import PROPIEDADES
 from ..errores import ModelError
 from . import catalogo
-from .curva import VentanaCurva
 from .guion import leer_material, nombre_libre, temperatura_actual
+from .propiedad import VentanaPropiedad, boton, leer_curva
 
 SELECCION = ("faces", "edges", "points", "region")
 AYUDA_TIPOS = {
@@ -70,111 +71,42 @@ class _Cuerpos(QWidget):
 
 
 class _Propiedad(QWidget):
-    """Una propiedad de un material: un valor constante o un archivo con sus valores por temperatura."""
-
-    CONSTANTE, ARCHIVO = "Constant", "From file"
+    """Una propiedad de un material: una palomita si ya está definida y el botón que abre su ventana."""
 
     def __init__(self, campo, dueno):
         super().__init__()
-        self.clave, self.dueno, self.titulo = campo.clave, dueno, campo.etiqueta
-        self.modo = QComboBox()
-        self.modo.addItems([self.CONSTANTE, self.ARCHIVO])
-        self.modo.setToolTip(
-            "Constant: one value for every temperature. From file: the values at several temperatures, read from a text file"
-        )
-        self.entrada = QLineEdit(campo.defecto)
-        self.entrada.returnPressed.connect(dueno._agregar)
-        self.buscar = _boton("Browse", "Choose the text file with the points of this property", self._buscar)
-        self.ver = _boton("Plot", "Show the curve read from the file, as the solver interpolates it", self._ver)
-        self.muestra = _boton(
-            "Template", f"Save an example file with the header {PROPIEDADES[self.clave][0]}, ready to edit", self._plantilla
-        )
-        self.botones = QWidget()
-        h = QHBoxLayout(self.botones)
-        for b in (self.buscar, self.ver, self.muestra):
-            h.addWidget(b)
-        fila = QHBoxLayout()
-        fila.addWidget(self.modo)
-        fila.addWidget(self.entrada, 1)
-        c = QVBoxLayout(self)
-        c.addLayout(fila)
-        c.addWidget(self.botones)
-        for x in (h, fila, c):
-            x.setContentsMargins(0, 0, 0, 0)
-            x.setSpacing(3)
-        self._valores = {self.CONSTANTE: campo.defecto, self.ARCHIVO: ""}
-        self._modo = self.CONSTANTE
-        self.modo.currentTextChanged.connect(self._cambio_modo)
-        self._cambio_modo(self.CONSTANTE)
-
-    def _cambio_modo(self, modo):
-        self._valores[self._modo] = self.entrada.text()
-        self._modo = modo
-        self.entrada.setText(self._valores[modo])
-        de_archivo = modo == self.ARCHIVO
-        self.botones.setVisible(de_archivo)
-        self.entrada.setPlaceholderText("File with temperature, value" if de_archivo else "Not defined")
+        self.clave, self.dueno = campo.clave, dueno
+        self.marca = QLabel()
+        self.marca.setMinimumWidth(18)
+        self.editar = boton("Edit...", f"Open a window to define the {PROPIEDADES[self.clave][1].lower()}", self._editar)
+        c = QHBoxLayout(self)
+        c.setContentsMargins(0, 0, 0, 0)
+        c.addWidget(self.marca)
+        c.addStretch(1)
+        c.addWidget(self.editar)
+        self.poner(campo.defecto)
 
     def text(self):
-        v = self.entrada.text().strip()
-        return catalogo.entre_comillas(v) if v and self._modo == self.ARCHIVO else v
+        return self._texto
 
     def poner(self, texto):
-        """`texto` es como está en el script: un archivo va entre comillas."""
-        try:
-            ruta = ast.literal_eval(texto) if texto else None
-        except (ValueError, SyntaxError):
-            ruta = None
-        es_archivo = isinstance(ruta, str)
-        self.modo.setCurrentText(self.ARCHIVO if es_archivo else self.CONSTANTE)
-        self.entrada.setText(ruta if es_archivo else texto)
-        self.entrada.setCursorPosition(0)  # de una tabla larga se ve el principio
-
-    def _buscar(self):
-        a, _ = QFileDialog.getOpenFileName(
-            self, self.titulo, str(self.dueno.carpeta()), "Property files (*.csv *.txt *.dat);;All files (*)"
-        )
-        if a:
-            self.entrada.setText(self.dueno.relativa(a))
-            self._leer()
-
-    def _leer(self):
-        """La curva del archivo, o None después de mostrar por qué no se puede leer."""
-        try:
-            if not self.entrada.text().strip():
-                raise ModelError(f"{self.titulo}: choose a file first")
-            curva = leer_propiedad(Path(self.dueno.carpeta()) / self.entrada.text().strip(), self.clave)
-        except ModelError as e:
-            self.dueno.avisar(str(e))
-            return None
-        self.dueno.avisar("")
-        return curva
-
-    def _ver(self):
-        curva = self._leer()
-        if curva:
-            self.ventana = VentanaCurva(self.window(), curva, Path(self.entrada.text()).name)
-            self.ventana.show()
-
-    def _plantilla(self):
-        a, _ = QFileDialog.getSaveFileName(
-            self, "Save template", str(Path(self.dueno.carpeta()) / f"{PROPIEDADES[self.clave][0].lower()}.csv"),
-            "Property files (*.csv *.txt)",
-        )  # fmt: skip
-        if a:
+        """`texto` es como está en el script; vacío si no está definida."""
+        self._texto = texto.strip()
+        signo, color, ayuda = "", "", "Not defined"
+        if self._texto and (self._texto != "None" or self.clave == "nu"):
+            signo, color, ayuda = "✓", "#2e9e5b", self._texto if len(self._texto) < 200 else self._texto[:200] + "…"
             try:
-                Path(a).write_text(plantilla(self.clave), encoding="utf-8")
-            except OSError as e:
-                self.dueno.avisar(f"Could not save: {e.strerror or e}")
-                return
-            self.entrada.setText(self.dueno.relativa(a))
+                leer_curva(self._texto, self.clave, self.dueno.carpeta())
+            except ModelError as e:
+                signo, color, ayuda = "⚠", "#d68a00", str(e)
+        self.marca.setText(signo)
+        self.marca.setStyleSheet(f"color: {color}; font-size: 13pt; font-weight: bold;" if signo else "")
+        self.marca.setToolTip(_doblar(ayuda))
 
+    setText = poner
 
-def _boton(texto, ayuda, f):
-    b = QPushButton(texto)
-    b.setToolTip(ayuda)
-    b.clicked.connect(lambda *_: f())
-    return b
+    def _editar(self):
+        self.dueno.editar_propiedad(self.clave)
 
 
 class Comandos(QWidget):
@@ -202,10 +134,10 @@ class Comandos(QWidget):
         self.campos = QWidget()
         self.nota = QLabel()
         self.nota.setWordWrap(True)
-        self.nota.setStyleSheet("color: #5d6875;")
+        self.nota.setForegroundRole(QPalette.PlaceholderText)
         self.error = QLabel()
         self.error.setWordWrap(True)
-        self.error.setStyleSheet("color: #b3261e;")
+        self.error.setStyleSheet("color: #d64545;")
         self.boton = QPushButton("Add to model")
         self.boton.clicked.connect(self._agregar)
         c = QVBoxLayout(self)
@@ -271,12 +203,11 @@ class Comandos(QWidget):
         self.escena, self.termicos = escena, list(termicos)
         if self.comando and any(cambia):
             textos = [self._texto(e) for e in self.entradas]
-            modos = [e.modo.currentText() if isinstance(e, _Propiedad) else None for e in self.entradas]
             cargado, aviso = self._cargado, self.error.text() if not self.error.isHidden() else ""
             self.elegir(self.comando)
             self._cargado = cargado
             self.avisar(aviso)
-            for e, t, modo in zip(self.entradas, textos, modos):
+            for e, t in zip(self.entradas, textos):
                 if isinstance(e, QLineEdit):
                     e.setText(t)
                 elif isinstance(e, _Cuerpos):
@@ -284,9 +215,11 @@ class Comandos(QWidget):
                         x.setChecked(x.text() in t.split(", "))
                 elif isinstance(e, _Propiedad):
                     e.poner(t)
-                    e.modo.setCurrentText(modo)
                 elif t:
                     e.setCurrentText(t)
+        for e in self.entradas:  # un archivo pudo aparecer, cambiar o borrarse
+            if isinstance(e, _Propiedad):
+                e.poner(e.text())
 
     def _opciones(self, escena, tipo):
         if tipo == "termico":
@@ -335,7 +268,7 @@ class Comandos(QWidget):
                 fila = QWidget()
                 h = QHBoxLayout(fila)
                 h.setContentsMargins(0, 0, 0, 0)
-                b = _boton("Browse", "Choose the file on this computer", lambda e=e, t=c.tipo: self._buscar(e, t))
+                b = boton("Browse", "Choose the file on this computer", lambda e=e, t=c.tipo: self._buscar(e, t))
                 h.addWidget(e, 1)
                 h.addWidget(b)
             elif c.opcional:
@@ -345,7 +278,8 @@ class Comandos(QWidget):
             f.addRow(c.etiqueta, fila)
             ayuda = _doblar(c.ayuda or AYUDA_TIPOS.get(c.tipo, "") or comando.nota)
             f.labelForField(fila).setToolTip(ayuda)
-            (e.entrada if isinstance(e, _Propiedad) else e).setToolTip(ayuda)
+            if not isinstance(e, _Propiedad):
+                e.setToolTip(ayuda)
             self.entradas.append(e)
         if comando and comando.grupo == catalogo.ACOPLAR:
             self._poner_temperatura_actual()
@@ -392,15 +326,35 @@ class Comandos(QWidget):
     def cargar_material(self, nombre):
         """Pone en el formulario las propiedades que ya tiene un material del script. Devuelve si pudo."""
         datos = leer_material(self.codigo, self.modelo, nombre)
-        self._cargado = nombre, datos
         for c, e in zip(self.comando.campos, self.entradas):
-            texto = "" if datos is None else datos.get(c.clave, "0.3" if c.clave == "nu" else "")
+            texto = (datos or {}).get(c.clave, "")
             if isinstance(e, _Propiedad):
                 e.poner(texto)
             elif c.clave:
                 e.setText(texto)
+        self._cargado = nombre, datos
         self.avisar(f"{nombre} is not defined in a simple line of the script; edit it there" if datos is None else "")
         return datos is not None
+
+    def editar_propiedad(self, clave):
+        """Abre la ventana de una propiedad. Al aceptarla queda en el formulario, aunque se haya vuelto a armar."""
+        actual = self._propiedad(clave)
+        d = self.dialogo = VentanaPropiedad(
+            self.window(), clave, actual.text(), self.entradas[0].currentText().strip(), self.carpeta, self.relativa
+        )
+        d.setAttribute(Qt.WA_DeleteOnClose)
+
+        def listo():
+            e = self._propiedad(clave)
+            if e:
+                e.poner(d.texto)
+                self.avisar("")
+
+        d.accepted.connect(listo)
+        d.open()
+
+    def _propiedad(self, clave):
+        return next((e for e in self.entradas if isinstance(e, _Propiedad) and e.clave == clave), None)
 
     def _escribio_material(self, nombre):
         """Al escribir el nombre de un material que ya existe, muestra sus propiedades."""
@@ -418,7 +372,10 @@ class Comandos(QWidget):
         """No deja reemplazar un material sin haber mostrado antes lo que tiene."""
         nombre = self.entradas[0].currentText().strip()
         if not self._existe_material(nombre):
-            return True
+            if any(e.text() for e in self.entradas if isinstance(e, _Propiedad)):
+                return True
+            self.avisar("Define at least one property: press Edit... next to it")
+            return False
         datos = leer_material(self.codigo, self.modelo, nombre)
         if datos is not None and self._cargado == (nombre, datos):
             return True

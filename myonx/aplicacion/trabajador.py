@@ -15,7 +15,6 @@ from pathlib import Path
 
 import numpy as np
 
-from ..conversion import admitir_importacion, convertir
 from ..errores import ModelError
 from ..model import FrameModel
 from .vigia import Alto, HaceFalta, Vigia
@@ -92,7 +91,6 @@ def _escribir_resultados(vigia, nombres, apartado, carpeta, resumenes):
 
 def _ejecutar(archivo, salida, modo, original, apartado, guardados, resultados):
     codigo = Path(archivo).read_text(encoding="utf-8-sig").replace("\r\n", "\n")
-    codigo = convertir(codigo)
     archivo = Path(original or archivo).resolve()
     guardados = Path(guardados) if guardados else None
     if guardados:
@@ -134,7 +132,6 @@ def _correr(codigo, archivo, modo, apartado, guardados, de_verdad):
     """Ejecuta el script. Devuelve (vigía, variables, error, si faltó un resultado que se saltó)."""
     espacio = {"__name__": "__main__", "__file__": str(archivo)}
     error, falta = None, False
-    admitir_importacion()
     sys.path.insert(0, str(archivo.parent))
     vigia = Vigia(codigo, str(archivo), modo, apartado, guardados, de_verdad)
     try:

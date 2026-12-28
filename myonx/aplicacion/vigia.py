@@ -15,7 +15,6 @@ from pathlib import Path
 
 from .. import __version__
 from ..archivos import localizar
-from ..conversion import argumentos_nuevos
 from ..errores import ModelError
 from ..informe import escuchar
 from ..model import FrameModel
@@ -195,7 +194,6 @@ class Vigia:
 
         @functools.wraps(original)
         def comando(modelo, *a, **k):
-            k = argumentos_nuevos(k)
             if self._nivel:
                 return original(modelo, *a, **k)
             (lugar, texto), lenta = self._donde(), nombre in LENTAS

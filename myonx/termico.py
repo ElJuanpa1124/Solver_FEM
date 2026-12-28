@@ -14,7 +14,6 @@ from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import LinearOperator, cg, splu
 from scipy.spatial import cKDTree
 
-from .conversion import con_nombres_viejos
 from .errores import ModelError, PrecisionError
 from .formas import FORMAS
 from .informe import Avance, informar
@@ -555,7 +554,6 @@ class _Limites:
         ]
 
 
-@con_nombres_viejos
 class ThermalResults:
     """Temperatures and heat fluxes. A steady-state result has a single time point."""
 

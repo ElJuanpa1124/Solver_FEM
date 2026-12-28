@@ -2,9 +2,9 @@
 
 <img src="recursos/portada.png" alt="Myon-X, Thermomechanical structural analysis" width="480">
 
-An open code FEM static strucutral software for student and research analisis
+An open source finite element program for structural and thermal analysis, for students and researchers.
 
-Motor de análisis estático lineal con barras, vigas y sólidos 3D, y análisis térmico de sólidos, manejado con scripts de Python.
+It solves linear static models of beams, trusses and 3D solids, and steady-state or transient heat transfer in solids. Every model is a Python script.
 
 ```
 pip install -e ".[desarrollo]"
@@ -13,60 +13,58 @@ myonx ejemplos/parametric_truss.py
 pytest
 ```
 
-## Aplicación de escritorio
+## Desktop application
 
-`myonx-app` abre la ventana (`pip install -e ".[app]"`). En Windows, cada prueba de GitHub Actions deja el instalador en el archivo `instalador-windows`. La guía está en [docs/guia.md](docs/guia.md).
+`myonx-app` opens the window (`pip install -e ".[app]"`). On Windows, every GitHub Actions run leaves the installer in the `windows-installer` artifact. See the [user guide](docs/guia.md).
 
-- Todo lo que haces en la ventana escribe una línea en el script, así que el modelo siempre se puede repetir, editar y guardar.
-- Las pestañas Geometry, Thermal y Structural separan el trabajo. Los materiales se definen una sola vez, en Geometry. Cada análisis tiene su malla, y la sección Temperature mapping interpola las temperaturas en la malla estructural.
-- Cada propiedad de un material es una constante o un archivo de puntos con encabezado, y su curva se puede ver.
-- Al resolver un script guardado, la consola y los resultados quedan en la carpeta `<script>_results`, junto a él.
-- El programa y sus comandos están en inglés. Los scripts de la versión 0.5, en español, se convierten al abrirlos o ejecutarlos.
-- Haz clic en cuerpos, caras, aristas o puntos de la vista 3D para usarlos en un comando. El panel Model resalta un cuerpo por su nombre y filtra la lista.
-- Messages muestra en tiempo real cada comando, la salida de Gmsh y el avance de los cálculos.
-- La pestaña Parameters muestra los números con nombre del script. Al cambiar uno, el modelo se rehace.
-- F5 dibuja la geometría, F6 la malla y F7 resuelve. Con clic derecho sobre un sólido se malla solo ese. Esc detiene el cálculo.
-- En los resultados, haz clic para leer un valor.
+- Everything you do in the window writes one line in the script, so the model can always be repeated, edited and saved.
+- The Geometry, Thermal and Structural tabs separate the work. Materials are defined once, in Geometry. Each analysis has its own mesh, and the Temperature mapping section interpolates temperatures onto the structural mesh.
+- Each material property is a constant or a file of points with a header, and its curve can be plotted.
+- Solving a saved script leaves the console output and the results in the `<script>_results` folder, next to it.
+- Click bodies, faces, edges or points in the 3D view to use them in a command. The Model panel highlights a body by its name and filters the list.
+- Messages shows each command, the output of Gmsh and the progress of the solution in real time.
+- The Parameters tab shows the named numbers of the script. Change one and the model is rebuilt.
+- F5 draws the geometry, F6 the mesh and F7 solves. Right-click a solid to mesh only that one. Esc stops the calculation.
 
-## Barras y vigas
+## Beams and trusses
 
-- `FrameModel("plane")`: armaduras y marcos en X-Y. `FrameModel("grid")`: estructura en X-Y cargada en Z. `FrameModel()`: 3D.
-- Usa cualquier sistema de unidades coherente (N, m, Pa o kN, m, kPa).
-- El eje local `x` va del nodo i al j. `Iz` flexiona en el plano local x-y e `Iy` en el x-z. Si no das `y_axis`, el eje local `y` es horizontal.
-- Las reacciones son las fuerzas del apoyo sobre la estructura.
+- `FrameModel("plane")`: trusses and frames in X-Y. `FrameModel("grid")`: structure in X-Y loaded along Z. `FrameModel()`: 3D.
+- Use any consistent system of units (N, m, Pa or kN, m, kPa).
+- The local `x` axis goes from node i to node j. `Iz` bends in the local x-y plane and `Iy` in x-z. Without `y_axis`, the local `y` axis is horizontal.
+- Reactions are the forces of the support on the structure.
 
-## Sólidos 3D
+## 3D solids
 
-`SolidModel` reúne geometría, malla, cargas y solución. Hay ejemplos en `ejemplos/solid_bracket.py`, `ejemplos/split_block.py` y `ejemplos/mesh_methods.py`.
+`SolidModel` holds the geometry, mesh, loads and solution. See `ejemplos/solid_bracket.py`, `ejemplos/split_block.py` and `ejemplos/mesh_methods.py`.
 
-| Tarea | Comandos |
+| Task | Commands |
 |---|---|
-| Crear | `box` `cylinder` `elliptic_cylinder` `cone` `sphere` `torus` `extrude` `revolve` `import_cad` (STEP, IGES, BREP) |
-| Modificar | `unite` `subtract` `intersect` `split` `bond` `fillet` `chamfer` `move` `rotate` `copy` `delete` |
-| Seleccionar | `faces` `edges` `points`, con filtros como `x="max"`, `normal="z"`, `radius=5`, `inside=...`, y las operaciones `+` `-` `&` |
-| Mallar | `mesh_settings` (tamaño, orden, curvatura) `refine` (cara, arista, punto, cuerpo, caja o esfera) `divide_edges` `inflation` `face_mesh` `generate_mesh` (todo o solo unos cuerpos) `clear_mesh` `quality` |
-| Elegir el método de malla | `automatic_mesh` `mapped_mesh` (hexaedros ordenados) `sweep_mesh` (hexaedros o prismas) `tetrahedra` (Delaunay, Frontal o HXT) `split_into_hexahedra` |
-| Cargar | `support` `pressure` `traction` `force` `moment` `gravity` |
-| Resultados | `field` `values` `maximum` `at` `reaction` `summary` `save_vtk` (ParaView) |
+| Create | `box` `cylinder` `elliptic_cylinder` `cone` `sphere` `torus` `extrude` `revolve` `import_cad` (STEP, IGES, BREP) |
+| Modify | `unite` `subtract` `intersect` `split` `bond` `fillet` `chamfer` `move` `rotate` `copy` `delete` |
+| Select | `faces` `edges` `points`, with filters such as `x="max"`, `normal="z"`, `radius=5`, `inside=...`, and the operations `+` `-` `&` |
+| Mesh | `mesh_settings` (size, order, curvature) `refine` (face, edge, point, body, box or sphere) `divide_edges` `inflation` `face_mesh` `generate_mesh` (everything or only some bodies) `clear_mesh` `quality` |
+| Mesh method | `automatic_mesh` `mapped_mesh` (mapped hexahedra) `sweep_mesh` (hexahedra or prisms) `tetrahedra` (Delaunay, Frontal or HXT) `split_into_hexahedra` |
+| Load | `support` `pressure` `traction` `force` `moment` `gravity` |
+| Results | `field` `values` `maximum` `at` `reaction` `summary` `save_vtk` (ParaView) |
 
-- Dos cuerpos que se tocan no están pegados hasta usar `bond`. No hay contacto con separación ni fricción.
-- Elementos: tetraedros, hexaedros, prismas y pirámides, lineales o cuadráticos. Los hexaedros ordenados piden cuerpos de seis caras; `split` ayuda a obtenerlos. Las pirámides unen hexaedros con tetraedros.
-- Gmsh genera la geometría y la malla. Su licencia es GPL 2 o posterior, y se aplica al programa cuando se distribuye con ella.
+- Two touching bodies are not bonded until you use `bond`. There is no contact with separation or friction.
+- Elements: tetrahedra, hexahedra, prisms and pyramids, linear or quadratic. Mapped hexahedra need bodies with six faces; `split` helps to obtain them. Pyramids connect hexahedra to tetrahedra.
+- Gmsh generates the geometry and the mesh. Its license is GPL 2 or later, and it applies to the program when it is distributed with it.
 
-## Análisis térmico
+## Thermal analysis
 
-El mismo `SolidModel` calcula temperaturas y las pasa al análisis estructural. El ejemplo es `ejemplos/brake_disk.py`.
+The same `SolidModel` computes temperatures and applies them to the structural analysis. See `ejemplos/brake_disk.py`.
 
-| Tarea | Comandos |
+| Task | Commands |
 |---|---|
-| Cargar | `temperature` `convection` `heat_flux` `heat_flow` `heat_generation` `clear_thermal_loads` |
-| Resolver | `solve_thermal` (permanente) `solve_transient` |
-| Pasar al modelo estructural | `apply_temperature` y luego `solve` |
-| Resultados | `temperature` `heat_flux` `field` `history` `at` `maximum` `summary` `nodal_heat` `save_vtk` |
+| Load | `temperature` `convection` `heat_flux` `heat_flow` `heat_generation` `clear_thermal_loads` |
+| Solve | `solve_thermal` (steady state) `solve_transient` |
+| Apply to the structural model | `apply_temperature` and then `solve` |
+| Results | `temperature` `heat_flux` `field` `history` `at` `maximum` `summary` `nodal_heat` `save_vtk` |
 
-- `E`, `nu`, `density`, `conductivity`, `specific_heat` y `expansion` pueden ser un número, una tabla `[(temperatura, valor), ...]` o un archivo. Fuera de la tabla se usa el valor del extremo.
-- La dilatación es el coeficiente medio (secante) medido desde la temperatura sin esfuerzos. Si tu tabla parte de otra temperatura, dala en `T_expansion`.
-- Las cargas térmicas pueden cambiar con el tiempo: una tabla `[(tiempo, valor), ...]` o una función del tiempo.
-- `h` también puede depender de la temperatura: `m.convection(faces, [(0, 5), (50, 12)], 20, varies_with="difference")`. Las opciones son la temperatura de la `"surface"`, la de la `"film"` (media entre superficie y fluido) y la `"difference"` entre ambas. Fuera de la tabla se usa el valor del extremo.
-- Tras un cambio brusco, un paso de tiempo muy corto para el tamaño de los elementos da temperaturas fuera del rango posible. El resultado lo avisa en `warnings` y en `summary`.
-- Con `m.analysis("thermal")` y `m.analysis("structural")`, cada análisis conserva sus ajustes de malla y su malla. Las temperaturas se toman por posición: si mueves un cuerpo, calcúlalas de nuevo. No hay radiación.
+- `E`, `nu`, `density`, `conductivity`, `specific_heat` and `expansion` can be a number, a table `[(temperature, value), ...]` or a file. Outside the table, the value at the end is used.
+- Thermal expansion is the mean (secant) coefficient measured from the stress-free temperature. If your table starts from another temperature, give it in `T_expansion`.
+- Thermal loads can change with time: a table `[(time, value), ...]` or a function of time.
+- `h` can also depend on temperature: `m.convection(faces, [(0, 5), (50, 12)], 20, varies_with="difference")`. The options are the temperature of the `"surface"`, of the `"film"` (mean of surface and fluid) and the `"difference"` between both.
+- After a sudden change, a time step too short for the element size gives temperatures outside the possible range. The result warns about it in `warnings` and `summary`.
+- With `m.analysis("thermal")` and `m.analysis("structural")`, each analysis keeps its mesh settings and its mesh. Temperatures are taken by position: if you move a body, compute them again. There is no radiation.
