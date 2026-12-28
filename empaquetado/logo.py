@@ -11,13 +11,14 @@ import gmsh
 import numpy as np
 import pyvista as pv
 from PIL import Image
-from scipy.ndimage import distance_transform_edt
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 from estructural.geometria import ModeloSolido  # noqa: E402
 
 DESTINO = Path(__file__).parents[1] / "recursos"
 ALTO = 1.5
+# La escala "jet" de 12 colores, sin los dos extremos oscuros.
+COLORES = [pv.Color(c).hex_rgb for c in pv.LookupTable("jet", n_values=12).values[1:-1]]
 TALLA = 0.055 if "--rapido" not in sys.argv else 0.12
 
 
@@ -87,7 +88,7 @@ s = rejilla.extract_surface(nonlinear_subdivision=2, algorithm="dataset_surface"
 p = pv.Plotter(off_screen=True, window_size=(2048, 2048))
 p.enable_parallel_projection()
 p.enable_anti_aliasing("ssaa")
-p.add_mesh(s, scalars="T", cmap="jet", n_colors=12, show_scalar_bar=False, ambient=0.62, diffuse=0.45, specular=0.1)
+p.add_mesh(s, scalars="T", cmap=COLORES, n_colors=len(COLORES), show_scalar_bar=False, ambient=0.62, diffuse=0.45, specular=0.1)
 orillas = s.extract_feature_edges(28, boundary_edges=False, non_manifold_edges=False, manifold_edges=False)
 p.add_mesh(orillas, color="#10151c", line_width=9, render_lines_as_tubes=False)
 p.camera_position = [(-3.2, -4.6, 2.6), (0, 0, 0.38), (0, 0, 1)]
@@ -103,18 +104,14 @@ cuadro.resize((1024, 1024), Image.LANCZOS).save(DESTINO / "logo.png")
 
 
 def icono(n):
-    """El logo en n píxeles con un contorno blanco, para que se vea sobre un fondo oscuro."""
-    grande, borde = 8 * n, 8 * max(1.0, n / 40)
-    dentro = round(grande - 2 * borde)
+    """El logo en n píxeles, sin margen."""
+    grande = 8 * n
     pieza = cuadro.crop(cuadro.getbbox())
-    escala = dentro / max(pieza.size)
+    escala = grande / max(pieza.size)
     pieza = pieza.resize([round(x * escala) for x in pieza.size], Image.LANCZOS)
     r = Image.new("RGBA", (grande, grande))
     r.paste(pieza, ((grande - pieza.width) // 2, (grande - pieza.height) // 2))
-    lejos = distance_transform_edt(np.asarray(r)[..., 3] < 128)
-    fondo = np.full((grande, grande, 4), 255, np.uint8)
-    fondo[..., 3] = 255 * np.clip(borde - lejos, 0, 1)
-    return Image.alpha_composite(Image.fromarray(fondo), r).resize((n, n), Image.LANCZOS)
+    return r.resize((n, n), Image.LANCZOS)
 
 
 iconos = [icono(n) for n in (256, 128, 64, 48, 32, 24, 16)]

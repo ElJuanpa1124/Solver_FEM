@@ -13,7 +13,10 @@ SOLIDO = "#b8c4d2"
 ELEGIDO = "#f5a623"
 BORDE = "#38424e"
 MARCAS = {"apoyo": "#2e7dd1", "carga": "#d64545", "termica": "#e07b1f"}
-MAPA = "turbo"
+# Los doce colores de "turbo" sin el primero ni el último, que son los más oscuros.
+MAPA = [
+    "#4454c3", "#448ffe", "#20c7df", "#2aefa1", "#7dff56", "#c1f334", "#f1cb3a", "#fe9029", "#ea4e0d", "#be2102",
+]  # fmt: skip
 DIMENSION = {"cuerpos": 3, "caras": 2, "aristas": 1, "puntos": 0}
 NOMBRES = {
     "vm": "Von Mises", "u": "Desplazamiento total", "ux": "Desplazamiento x", "uy": "Desplazamiento y",
@@ -378,7 +381,7 @@ class Vista(QtInteractor):
             rango = (rango[0] - 0.5e-3 * (abs(rango[0]) or 1), rango[1] + 0.5e-3 * (abs(rango[1]) or 1))
         nombres = NOMBRES_BARRAS if r["clase"] == "barras" else NOMBRES
         colores = dict(
-            scalars="valor", cmap=MAPA, clim=rango, n_colors=12, show_scalar_bar=True,
+            scalars="valor", cmap=MAPA, clim=rango, n_colors=len(MAPA), show_scalar_bar=True,
             scalar_bar_args=dict(
                 title=nombres.get(campo, campo), vertical=True, position_x=0.86, position_y=0.2, height=0.6,
                 width=0.07, title_font_size=15, label_font_size=13, color="black", fmt="%.4g", n_labels=7,
