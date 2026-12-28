@@ -268,7 +268,7 @@ def torsion():
     M = np.cross(r.mesh.nodes, r.reactions).sum(0)
     m.close()
     return [
-        *_rel("giro", giro, T * L / (G * J), 0.005),
+        *_rel("rotation", giro, T * L / (G * J), 0.005),
         *_rel("reaction moment", M[0], -T, 1e-6),
         *_rel("maximum shear", r.at((L / 2, R, 0), "vm") / math.sqrt(3), T * R / J, 0.02),
     ]
@@ -305,7 +305,7 @@ def peso_propio():
     u, s, R = r.values(m.faces(z="min"), "uz")[1].mean(), r.values(m.faces(z="max"), "sz")[1].mean(), r.reaction(m.faces(z="max"))
     m.close()
     return [
-        *_rel("alargamiento", -u, rho * g * L**2 / (2 * E), 1e-6),
+        *_rel("elongation", -u, rho * g * L**2 / (2 * E), 1e-6),
         *_rel("sz at the top", s, rho * g * L, 1e-3),
         *_rel("reaction", R[2], rho * g * L, 1e-9),
     ]
@@ -324,6 +324,6 @@ def presion_agua():
     f, M = r.forces.sum(0), np.cross(r.mesh.nodes, r.forces).sum(0)
     m.close()
     return [
-        *_rel("empuje", f[0], g * H**2 / 2 * b, 1e-9),
+        *_rel("thrust", f[0], g * H**2 / 2 * b, 1e-9),
         *_rel("base moment", M[1], g * H**3 / 6 * b, 1e-9),
     ]
