@@ -11,13 +11,14 @@ import gmsh
 import numpy as np
 import pyvista as pv
 from PIL import Image
-from scipy.ndimage import distance_transform_edt
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
-from estructural.geometria import ModeloSolido  # noqa: E402
+from myonx.geometria import SolidModel  # noqa: E402
 
 DESTINO = Path(__file__).parents[1] / "recursos"
 ALTO = 1.5
+# La escala "jet" de 12 colores, sin los dos extremos oscuros.
+COLORES = [pv.Color(c).hex_rgb for c in pv.LookupTable("jet", n_values=12).values[1:-1]]
 TALLA = 0.055 if "--rapido" not in sys.argv else 0.12
 
 
@@ -52,13 +53,13 @@ def raiz(m):
     lado = [(0.52, 0.0), (0.52, -0.12), (0.30, -0.16), (0.24, -0.32), (0.36, -0.42), (0.36, -0.50), (0.19, -0.58),
             (0.19, -0.64), (0.27, -0.72), (0.27, -0.79), (0.13, -0.88)]  # fmt: skip
     contorno = [(-0.62, y, z) for y, z in lado] + [(-0.62, -y, z) for y, z in reversed(lado)]
-    base = m.extruir(contorno, (1.24, 0, 0))
-    alas = [m.caja((-0.78, -0.46, -0.10), (0.16, 0.92, 0.05)), m.caja((0.62, -0.46, -0.10), (0.16, 0.92, 0.05))]
-    return m.unir(base, *alas)
+    base = m.extrude(contorno, (1.24, 0, 0))
+    alas = [m.box((-0.78, -0.46, -0.10), (0.16, 0.92, 0.05)), m.box((0.62, -0.46, -0.10), (0.16, 0.92, 0.05))]
+    return m.unite(base, *alas)
 
 
-m = ModeloSolido()
-pieza = m.unir(raiz(m), alabe(m))
+m = SolidModel()
+pieza = m.unite(raiz(m), alabe(m))
 # Conductos de enfriamiento: siguen la línea media a media altura.
 c, d = math.cos(0.36), math.sin(0.36)
 conductos = []
@@ -66,28 +67,28 @@ for x, radio in ((0.14, 0.048), (0.29, 0.06), (0.45, 0.052), (0.6, 0.036)):
     u, v = 0.97 * (x - 0.45), 0.97 * (0.6 * x * (1 - x) - 0.09)
     centro = u * c - v * d, u * d + v * c
     conductos.append((centro, radio))
-    m.restar(pieza, m.cilindro((*centro, 0.15), "z", radio, 3))
-m.material("níquel", E=200e3, nu=0.3, conductividad=22.0)
-m.mallado(TALLA, curvatura=20)
+    m.subtract(pieza, m.cylinder((*centro, 0.15), "z", radio, 3))
+m.material("níquel", E=200e3, nu=0.3, conductivity=22.0)
+m.mesh_settings(TALLA, curvature=20)
 # Gas caliente en el álabe y raíz fría.
-frias = m.caras(radio=conductos[0][1])
+frias = m.faces(radius=conductos[0][1])
 for _, radio in conductos[1:]:
-    frias = frias + m.caras(radio=radio)
-m.conveccion(m.caras(dentro=((-2, -2, -0.02), (2, 2, 2))) - frias, 150.0, 1000.0)
-m.conveccion(frias, 190.0, 420.0)
-m.conveccion(m.caras(dentro=((-2, -2, -0.9), (2, 2, -0.3))), 400.0, 450.0)
-r = m.resolver_termico()
-print(r.resumen())
-T = r.temperatura()
+    frias = frias + m.faces(radius=radio)
+m.convection(m.faces(inside=((-2, -2, -0.02), (2, 2, 2))) - frias, 150.0, 1000.0)
+m.convection(frias, 190.0, 420.0)
+m.convection(m.faces(inside=((-2, -2, -0.9), (2, 2, -0.3))), 400.0, 450.0)
+r = m.solve_thermal()
+print(r.summary())
+T = r.temperature()
 
-b = r.malla.bloques[0]
-rejilla = pv.UnstructuredGrid({pv.CellType.QUADRATIC_TETRA: b.con[:, [0, 1, 2, 3, 4, 5, 6, 7, 9, 8]]}, r.malla.nodos)
+b = r.mesh.bloques[0]
+rejilla = pv.UnstructuredGrid({pv.CellType.QUADRATIC_TETRA: b.con[:, [0, 1, 2, 3, 4, 5, 6, 7, 9, 8]]}, r.mesh.nodes)
 rejilla["T"] = T
 s = rejilla.extract_surface(nonlinear_subdivision=2, algorithm="dataset_surface")
 p = pv.Plotter(off_screen=True, window_size=(2048, 2048))
 p.enable_parallel_projection()
 p.enable_anti_aliasing("ssaa")
-p.add_mesh(s, scalars="T", cmap="jet", n_colors=12, show_scalar_bar=False, ambient=0.62, diffuse=0.45, specular=0.1)
+p.add_mesh(s, scalars="T", cmap=COLORES, n_colors=len(COLORES), show_scalar_bar=False, ambient=0.62, diffuse=0.45, specular=0.1)
 orillas = s.extract_feature_edges(28, boundary_edges=False, non_manifold_edges=False, manifold_edges=False)
 p.add_mesh(orillas, color="#10151c", line_width=9, render_lines_as_tubes=False)
 p.camera_position = [(-3.2, -4.6, 2.6), (0, 0, 0.38), (0, 0, 1)]
@@ -103,18 +104,14 @@ cuadro.resize((1024, 1024), Image.LANCZOS).save(DESTINO / "logo.png")
 
 
 def icono(n):
-    """El logo en n píxeles con un contorno blanco, para que se vea sobre un fondo oscuro."""
-    grande, borde = 8 * n, 8 * max(1.0, n / 40)
-    dentro = round(grande - 2 * borde)
+    """El logo en n píxeles, sin margen."""
+    grande = 8 * n
     pieza = cuadro.crop(cuadro.getbbox())
-    escala = dentro / max(pieza.size)
+    escala = grande / max(pieza.size)
     pieza = pieza.resize([round(x * escala) for x in pieza.size], Image.LANCZOS)
     r = Image.new("RGBA", (grande, grande))
     r.paste(pieza, ((grande - pieza.width) // 2, (grande - pieza.height) // 2))
-    lejos = distance_transform_edt(np.asarray(r)[..., 3] < 128)
-    fondo = np.full((grande, grande, 4), 255, np.uint8)
-    fondo[..., 3] = 255 * np.clip(borde - lejos, 0, 1)
-    return Image.alpha_composite(Image.fromarray(fondo), r).resize((n, n), Image.LANCZOS)
+    return r.resize((n, n), Image.LANCZOS)
 
 
 iconos = [icono(n) for n in (256, 128, 64, 48, 32, 24, 16)]

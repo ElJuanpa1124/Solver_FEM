@@ -1,93 +1,93 @@
-# Reporte de validación
+# Validation report
 
-El programa compara sus resultados con soluciones exactas, casos publicados (NAFEMS) y ejemplos del libro de Kattan, *MATLAB Guide to Finite Elements*. Son 59 casos y 333 valores, y todos cumplen su tolerancia.
+The program compares its results with exact solutions, published cases (NAFEMS) and examples from the book by Kattan, *MATLAB Guide to Finite Elements*. There are 59 cases and 333 values, and all of them meet their tolerance.
 
-Para repetirlo: `estructural.exe --validar --detalle`. El detalle de cada valor está en [reporte_validacion.txt](../reporte_validacion.txt).
+To repeat it: `myonx.exe --validate --detail`. Every value is listed in [reporte_validacion.txt](../reporte_validacion.txt).
 
-La diferencia es la mayor del caso, relativa a la referencia. En los ejemplos del libro incluye el redondeo de los valores impresos. Los valores cuya referencia es cero no entran en esa columna: se comparan con su propia tolerancia.
+The difference is the largest of the case, relative to the reference. In the examples from the book it includes the rounding of the printed values. Values whose reference is zero are not in that column: they are compared with their own tolerance.
 
-## Barras y vigas
+## Beams and trusses
 
-| Caso | Valores | Mayor diferencia |
+| Case | Values | Largest difference |
 |---|---:|---:|
-| Kattan 5.1: armadura plana | 9 | 2.5 % |
-| Kattan 5.2: armadura plana con apoyo inclinado | 14 | 0.028 % |
-| Kattan 6.1: armadura espacial | 15 | 5 % |
-| Kattan 7.1: viga con carga puntual | 14 | 0.0064 % |
-| Kattan 7.2: viga continua con carga distribuida | 15 | 0.9 % |
-| Kattan 8.1: marco plano | 30 | 2.1 % |
-| Kattan 8.2: marco plano con carga distribuida | 18 | 0.063 % |
-| Kattan 9.1: emparrillado | 15 | 3 % |
-| Kattan 10.1: marco espacial | 24 | 4.9 % |
-| Exacta: voladizo con cortante y carga triangular | 3 | menos de 0.001 % |
-| Exacta: viga simplemente apoyada, flecha y momento al centro | 3 | menos de 0.001 % |
-| Exacta: viga empotrada y articulada | 3 | menos de 0.001 % |
+| Kattan 5.1: plane truss | 9 | 2.5% |
+| Kattan 5.2: plane truss with an inclined support | 14 | 0.028% |
+| Kattan 6.1: space truss | 15 | 5% |
+| Kattan 7.1: beam with a point load | 14 | 0.0064% |
+| Kattan 7.2: continuous beam with a distributed load | 15 | 0.9% |
+| Kattan 8.1: plane frame | 30 | 2.1% |
+| Kattan 8.2: plane frame with a distributed load | 18 | 0.063% |
+| Kattan 9.1: grid | 15 | 3% |
+| Kattan 10.1: space frame | 24 | 4.9% |
+| Exact: cantilever with shear deformation and triangular load | 3 | below 0.001% |
+| Exact: simply supported beam, midspan deflection and moment | 3 | below 0.001% |
+| Exact: fixed-hinged beam | 3 | below 0.001% |
 
-## Sólidos
+## Solids
 
-| Caso | Valores | Mayor diferencia |
+| Case | Values | Largest difference |
 |---|---:|---:|
-| Kattan 15.1: placa con cinco tetraedros lineales | 30 | 12 % |
-| Exacta: esfuerzo uniforme en malla irregular de tet4 | 4 | menos de 0.001 % |
-| Exacta: esfuerzo uniforme en malla irregular de tet10 | 4 | menos de 0.001 % |
-| Exacta: esfuerzo uniforme en malla irregular de hex8 | 4 | menos de 0.001 % |
-| Exacta: esfuerzo uniforme en malla irregular de hex20 | 4 | menos de 0.001 % |
-| Exacta: esfuerzo uniforme en malla irregular de pri6 | 4 | menos de 0.001 % |
-| Exacta: esfuerzo uniforme en malla irregular de pri15 | 4 | menos de 0.001 % |
-| Exacta: esfuerzo uniforme en malla irregular de pir5 | 4 | menos de 0.001 % |
-| Exacta: esfuerzo uniforme en malla irregular de pir13 | 4 | menos de 0.001 % |
-| Kattan 16.1 (enunciado): placa en tensión, un ladrillo | 4 | menos de 0.001 % |
-| Voladizo a flexión con hexaedros lineales y cuadráticos, y tetraedros | 6 | 0.33 % |
-| Lamé: tubo de pared gruesa con presión interior (hexaedros) | 3 | 0.79 % |
-| Lamé: tubo girado 25° con apoyos sin fricción inclinados (tetraedros) | 3 | 0.14 % |
-| Lamé: tubo casi incompresible, nu = 0.4999 (hexaedros lineales) | 2 | 0.23 % |
-| NAFEMS LE10: placa gruesa elíptica con presión | 1 | 0.75 % |
-| Barra a torsión con momento en la cara | 3 | 0.29 % |
-| Barra de dos materiales con las caras unidas | 5 | menos de 0.001 % |
-| Columna colgada con peso propio | 3 | menos de 0.001 % |
-| Presión de agua sobre un muro (carga variable) | 2 | menos de 0.001 % |
+| Kattan 15.1: plate with five linear tetrahedra | 30 | 12% |
+| Exact: uniform stress in an irregular mesh of tet4 | 4 | below 0.001% |
+| Exact: uniform stress in an irregular mesh of tet10 | 4 | below 0.001% |
+| Exact: uniform stress in an irregular mesh of hex8 | 4 | below 0.001% |
+| Exact: uniform stress in an irregular mesh of hex20 | 4 | below 0.001% |
+| Exact: uniform stress in an irregular mesh of pri6 | 4 | below 0.001% |
+| Exact: uniform stress in an irregular mesh of pri15 | 4 | below 0.001% |
+| Exact: uniform stress in an irregular mesh of pir5 | 4 | below 0.001% |
+| Exact: uniform stress in an irregular mesh of pir13 | 4 | below 0.001% |
+| Kattan 16.1 (problem statement): plate in tension, one brick | 4 | below 0.001% |
+| Cantilever in bending with linear and quadratic hexahedra, and tetrahedra | 6 | 0.33% |
+| Lamé: thick-walled tube with internal pressure (hexahedra) | 3 | 0.79% |
+| Lamé: tube rotated 25° with inclined frictionless supports (tetrahedra) | 3 | 0.14% |
+| Lamé: nearly incompressible tube, nu = 0.4999 (linear hexahedra) | 2 | 0.23% |
+| NAFEMS LE10: elliptic thick plate under pressure | 1 | 0.75% |
+| Bar in torsion with a moment on its face | 3 | 0.29% |
+| Two-material bar with bonded faces | 5 | below 0.001% |
+| Hanging column under self-weight | 3 | below 0.001% |
+| Water pressure on a wall (variable load) | 2 | below 0.001% |
 
-## Térmicos y termoestructurales
+## Thermal and thermomechanical
 
-| Caso | Valores | Mayor diferencia |
+| Case | Values | Largest difference |
 |---|---:|---:|
-| Pared de dos materiales con convección en las dos caras | 4 | menos de 0.001 % |
-| Tubo con temperaturas fijas en sus paredes | 2 | 0.019 % |
-| NAFEMS T4: conducción con convección en dos caras | 1 | 0.15 % |
-| Conductividad según la temperatura y calor generado | 4 | menos de 0.001 % |
-| NAFEMS T3: transitorio con temperatura senoidal | 1 | 0.044 % |
-| Placa que se enfría por convección, transitorio | 2 | menos de 0.001 % |
-| Calor específico según la temperatura: se conserva la energía | 1 | menos de 0.001 % |
-| Dilatación libre: se deforma sin esfuerzos | 8 | menos de 0.001 % |
-| Barra empotrada en los extremos y calentada, con E según la temperatura | 2 | menos de 0.001 % |
-| Barra con gradiente: temperatura calculada, E y dilatación según la temperatura | 1 | menos de 0.001 % |
-| Tubo con gradiente radial: esfuerzos térmicos de Timoshenko | 2 | 0.46 % |
-| Placa bimetálica calentada (Timoshenko) | 1 | 0.024 % |
-| Convección natural: h según la diferencia de temperatura | 2 | menos de 0.001 % |
-| Enfriamiento de un cubo pequeño por convección natural | 2 | 0.029 % |
+| Two-material wall with convection on both faces | 4 | below 0.001% |
+| Tube with prescribed wall temperatures | 2 | 0.019% |
+| NAFEMS T4: conduction with convection on two faces | 1 | 0.15% |
+| Temperature-dependent conductivity with heat generation | 4 | below 0.001% |
+| NAFEMS T3: transient with sinusoidal temperature | 1 | 0.044% |
+| Plate cooled by convection, transient | 2 | below 0.001% |
+| Temperature-dependent specific heat: energy conservation | 1 | below 0.001% |
+| Free expansion: deformation without stress | 8 | below 0.001% |
+| Bar fixed at both ends and heated, temperature-dependent E | 2 | below 0.001% |
+| Bar with a gradient: computed temperature, temperature-dependent E and expansion | 1 | below 0.001% |
+| Tube with a radial gradient: Timoshenko thermal stresses | 2 | 0.46% |
+| Heated bimetallic plate (Timoshenko) | 1 | 0.024% |
+| Natural convection: h as a function of the temperature difference | 2 | below 0.001% |
+| Cooling of a small cube by natural convection | 2 | 0.029% |
 
-## Métodos de malla
+## Mesh methods
 
-| Caso | Valores | Mayor diferencia |
+| Case | Values | Largest difference |
 |---|---:|---:|
-| Exacta: temperatura lineal y dilatación libre con malla ordenada junto a tetraedros | 4 | menos de 0.001 % |
-| Exacta: temperatura lineal y dilatación libre con malla automática | 4 | menos de 0.001 % |
-| Exacta: temperatura lineal y dilatación libre con barrido con prismas | 4 | menos de 0.001 % |
-| Exacta: temperatura lineal y dilatación libre con tetraedros frontal y HXT | 4 | menos de 0.001 % |
-| Exacta: temperatura lineal y dilatación libre con cuadriláteros en una cara | 4 | menos de 0.001 % |
-| Exacta: temperatura lineal y dilatación libre con capas delgadas | 4 | menos de 0.001 % |
-| Exacta: temperatura lineal y dilatación libre con tetraedros divididos en hexaedros | 4 | menos de 0.001 % |
-| Exacta: temperatura lineal y dilatación libre con sólidos mallados por separado | 4 | menos de 0.001 % |
-| Lamé: medio tubo con barrido recto | 2 | 0.31 % |
-| Lamé: medio tubo con barrido que gira 180° | 2 | 0.35 % |
-| Lamé: medio tubo con capas junto a la presión | 2 | 0.099 % |
-| Lamé: medio tubo con malla automática | 2 | 0.59 % |
-| Lamé: medio tubo con tetraedros divididos en hexaedros | 2 | 0.16 % |
-| Malla concentrada hacia una cara que se calienta de golpe | 1 | 0.19 % |
+| Exact: linear temperature and free expansion with mapped mesh next to tetrahedra | 4 | below 0.001% |
+| Exact: linear temperature and free expansion with automatic mesh | 4 | below 0.001% |
+| Exact: linear temperature and free expansion with sweep with prisms | 4 | below 0.001% |
+| Exact: linear temperature and free expansion with Frontal and HXT tetrahedra | 4 | below 0.001% |
+| Exact: linear temperature and free expansion with quadrilaterals on one face | 4 | below 0.001% |
+| Exact: linear temperature and free expansion with inflation layers | 4 | below 0.001% |
+| Exact: linear temperature and free expansion with tetrahedra split into hexahedra | 4 | below 0.001% |
+| Exact: linear temperature and free expansion with separately meshed solids | 4 | below 0.001% |
+| Lamé: half tube with straight sweep | 2 | 0.31% |
+| Lamé: half tube with sweep revolved 180° | 2 | 0.35% |
+| Lamé: half tube with inflation layers next to the pressure | 2 | 0.099% |
+| Lamé: half tube with automatic mesh | 2 | 0.59% |
+| Lamé: half tube with tetrahedra split into hexahedra | 2 | 0.16% |
+| Mesh graded toward a suddenly heated face | 1 | 0.19% |
 
-## Notas
+## Notes
 
-- **Kattan 5.2:** los esfuerzos impresos de las barras 2, 4 y 6 no cumplen el equilibrio. La referencia de esas barras se calculó por equilibrio.
-- **Kattan 16.1:** el libro llega a una matriz singular y descarta su resultado. La referencia es la solución exacta.
-- **Ejemplos del libro con diferencias de 1 % a 12 %:** vienen del redondeo impreso. Por ejemplo, el libro da -4e-9 donde el programa obtiene -3.503e-9.
-- En los demás casos de sólidos, la diferencia depende del tamaño de la malla usada en la prueba y baja al refinar.
+- **Kattan 5.2:** the printed stresses of members 2, 4 and 6 do not satisfy equilibrium. The reference for those members was computed from equilibrium.
+- **Kattan 16.1:** the book reaches a singular matrix and discards its result. The reference is the exact solution.
+- **Examples from the book with differences of 1% to 12%:** they come from the printed rounding. For example, the book gives -4e-9 where the program obtains -3.503e-9.
+- In the other solid cases, the difference depends on the mesh size used in the test and decreases with refinement.
