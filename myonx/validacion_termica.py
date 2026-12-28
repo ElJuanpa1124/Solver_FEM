@@ -64,7 +64,7 @@ def tubo():
     Q = r.nodal_heat[-1][interior].sum()
     m.close()
     return [
-        *_rel("T en r = 0.14", r.at((x, 0, L / 2)), Ta - (Ta - Tb) * math.log(x / a) / math.log(b / a), 0.002),
+        *_rel("T at r = 0.14", r.at((x, 0, L / 2)), Ta - (Ta - Tb) * math.log(x / a) / math.log(b / a), 0.002),
         *_rel("total heat", Q, 2 * math.pi * k * L * (Ta - Tb) / math.log(b / a), 2e-3),
     ]
 
@@ -78,7 +78,7 @@ def nafems_t4():
     m.convection(m.faces(x="max") + m.faces(y="max"), 750.0, 0.0)
     r = m.solve_thermal()
     m.close()
-    return _filas("T en E", r.at((0.6, 0.2, 0.05)), 18.3, 0.05)
+    return _filas("T at E", r.at((0.6, 0.2, 0.05)), 18.3, 0.05)
 
 
 @caso("Temperature-dependent conductivity with heat generation")
@@ -91,7 +91,7 @@ def no_lineal():
     filas = []
     for x in (0.05, 0.1, 0.15):
         teta = k0 * (100 + beta * 5000) * (1 - x / L) + q * x * (L - x) / 2
-        filas += _rel(f"T en x = {x}", r.at((x, 0.01, 0.01)), (math.sqrt(1 + 2 * beta * teta / k0) - 1) / beta, 1e-5)
+        filas += _rel(f"T at x = {x}", r.at((x, 0.01, 0.01)), (math.sqrt(1 + 2 * beta * teta / k0) - 1) / beta, 1e-5)
     m.close()
     return filas + _rel("outgoing heat", -r.nodal_heat[-1].sum(), q * L * 0.02**2, 1e-8)
 
@@ -103,7 +103,7 @@ def nafems_t3():
     m.temperature(m.faces(x="max"), lambda t: 100 * math.sin(math.pi * t / 40))
     r = m.solve_transient(32, 64, initial=0.0, method="crank-nicolson")
     m.close()
-    return _filas("T en x = 0.08", r.at((0.08, 0.005, 0.005)), 36.60, 0.05)
+    return _filas("T at x = 0.08", r.at((0.08, 0.005, 0.005)), 36.60, 0.05)
 
 
 @caso("Plate cooled by convection, transient")

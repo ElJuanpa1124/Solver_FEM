@@ -1,192 +1,248 @@
-# Guía de uso
+# User guide
 
-## Instalar
+## Installation
 
-1. Ejecuta `instalar-myon-x.exe`. Reemplaza a la versión anterior, que se llamaba Análisis estructural. Se instala para tu usuario y no pide permisos de administrador.
-2. Windows puede avisar que no reconoce el programa, porque no está firmado. Elige **Más información** y luego **Ejecutar de todas formas**.
-3. Abre **Myon-X** desde el menú de inicio.
+1. Run `instalar-myon-x.exe`. It replaces the previous version. It installs for your user and does not ask for administrator rights.
+2. Windows may warn that it does not recognize the program, because it is not signed. Choose **More info** and then **Run anyway**.
+3. Open **Myon-X** from the Start menu.
 
-## Cómo está organizada la ventana
+## The window
 
-![Ventana principal](ventana.png)
+![Main window](ventana.png)
 
-Arriba hay tres pestañas. Cada una muestra solo sus comandos, su malla, sus cargas y sus resultados:
+There are three tabs at the top. Each one shows only its own commands, mesh, loads and results:
 
-- **Geometría**: crear y modificar los cuerpos, y definir materiales. Los dos análisis usan la misma geometría.
-- **Térmico**: malla térmica, cargas térmicas y cálculo de temperaturas.
-- **Estructural**: malla estructural, apoyos, cargas y cálculo de esfuerzos.
+- **Geometry**: create and modify bodies, define materials and assign them. Both analyses share the geometry and the materials.
+- **Thermal**: thermal mesh, thermal loads and temperature solution.
+- **Structural**: structural mesh, supports, loads, temperature mapping and stress solution.
 
-El resto de la ventana:
+The rest of the window:
 
-- **Comandos** (izquierda): los formularios de la pestaña.
-- **Modelo**: cuerpos, materiales y cargas. Haz clic en un cuerpo, un material o una carga para verlo resaltado.
-- **Parámetros**: los números con nombre del script. Cambia uno y el modelo se rehace.
-- **Vista 3D** (centro): arrastra para girar, usa la rueda para acercar y Mayús + arrastrar para mover.
-- **Script** (derecha): el modelo completo. Cada comando agrega una línea, y también puedes escribir aquí.
-- **Mensajes** (abajo): la consola, en tiempo real. Muestra cada comando del script con ✓ y su tiempo, o con ✗ si falló, lo que hace Gmsh para mallar, el avance de los cálculos y lo que vas seleccionando. **Limpiar** borra lo anterior. La línea con error se marca en rojo en el script.
+- **Commands** (left): the forms of the tab. Leave the cursor on a button, a command or a field for half a second to read what it does.
+- **Model**: bodies, materials and loads. Click one to highlight it. Right-click a material to edit it.
+- **Parameters**: the named numbers of the script. Change one and the model is rebuilt.
+- **3D view** (center): drag to rotate, use the wheel to zoom, and Shift + drag to pan.
+- **Script** (right): the complete model. Each command adds one line, and you can also type here.
+- **Messages** (bottom): the console, in real time. It shows each command of the script with ✓ and its time, or with ✗ if it failed, what Gmsh does to mesh, the progress of the solution and what you select. The line with an error is marked in red in the script.
 
-| Tecla | Acción |
+| Key | Action |
 |---|---|
-| F5 | Dibujar la geometría |
-| F6 | Generar la malla del análisis de la pestaña |
-| F7 | Resolver el análisis de la pestaña; en Geometría, todo el script |
-| F8 | Pasar las temperaturas a la malla estructural |
-| Clic derecho en un sólido | Mallar solo ese sólido, cambiar su método o el tamaño de sus elementos |
-| Esc | Detener el cálculo |
+| F5 | Draw the geometry |
+| F6 | Generate the mesh of the analysis in the tab |
+| F7 | Solve the analysis in the tab; in Geometry, the whole script |
+| F8 | Open the Temperature mapping section |
+| Right-click on a solid | Mesh only that solid, change its method or its element size |
+| Esc | Stop the calculation |
 
-## Primer modelo: una viga empotrada
+## First model: a cantilever beam
 
-El programa no tiene unidades propias: usa siempre un conjunto coherente. Por ejemplo, N, mm y MPa.
+The program has no units of its own: always use a consistent set, for example N, mm and MPa.
 
-1. **Crear > Caja**. Medidas `1000, 50, 100`.
-2. **Materiales > Definir un material**. E `200e3`, nu `0.3`.
-3. Cambia a la pestaña **Estructural**. **Apoyos y cargas > Apoyo**. Haz clic en la cara de un extremo y elige `"fijo"`.
-4. **Apoyos y cargas > Fuerza total**. Haz clic en la cara del otro extremo y escribe `0, 0, -1000`.
-5. **Método de malla > Hexaedros ordenados**. Divisiones `40`, `2` y `4`.
-6. **Resolver > Análisis estructural**.
+1. **Create > Box**. Dimensions `1000, 50, 100`.
+2. **Materials > Define or edit a material**. Young's modulus `200e3`, Poisson's ratio `0.3`.
+3. Go to the **Structural** tab. **Supports and loads > Support**. Click the face at one end and choose `"fixed"`.
+4. **Supports and loads > Total force**. Click the face at the other end and type `0, 0, -1000`.
+5. **Mesh method > Mapped hexahedra**. Divisions `40`, `2` and `4`.
+6. **Solve > Structural analysis**.
 
-El desplazamiento vertical debe quedar cerca de 0.4 mm, el valor de la teoría de vigas: F L³ / (3 E I).
+The vertical displacement must be close to 0.4 mm, the value of beam theory: F L³ / (3 E I).
 
-## Elegir cuerpos, caras, aristas y puntos
+## Selecting bodies, faces, edges and points
 
-La lista **Elegir**, sobre la vista, decide qué toma un clic: cuerpos, caras, aristas o puntos. También puedes elegir un cuerpo por su nombre en el panel **Modelo**: se resalta en naranja y los demás se vuelven transparentes. Con Ctrl eliges varios.
+The **Select** list above the view decides what a click takes: bodies, faces, edges or points. You can also choose a body by its name in the **Model** panel: it is highlighted in orange and the others become transparent. Ctrl adds more.
 
-Para encontrar cuerpos, escribe parte del nombre o del material en el filtro del panel **Modelo**. **Elegir todos** selecciona los que quedan en la lista. Los cuerpos elegidos se escriben en el comando abierto, y Mensajes dice qué entra y qué sale de la selección.
+To find bodies, type part of the name or of the material in the filter of the **Model** panel. **Select all** takes those left in the list. The chosen bodies are written in the open command, and Messages reports what enters and leaves the selection.
 
-Haz clic en la vista y la selección aparece en el comando. Otro clic en lo mismo la quita. El programa prefiere filtros que siguen valiendo si cambias las medidas:
+Click in the view and the selection appears in the command. Another click on the same item removes it. The program prefers filters that stay valid if you change the dimensions:
 
 ```python
-m.caras(x="max")                    # la cara más lejana en x
-m.caras(radio=5)                    # caras cilíndricas o esféricas de radio 5
-m.aristas(x="max", z="max")         # la arista de arriba en ese extremo
-m.caras(pieza, normal="z")          # caras planas de un cuerpo, perpendiculares a z
-m.caras() - m.caras(z="min")        # todas menos la de abajo
+m.faces(x="max")                    # the farthest face along x
+m.faces(radius=5)                   # cylindrical or spherical faces with radius 5
+m.edges(x="max", z="max")           # the top edge at that end
+m.faces(part, normal="z")           # planar faces of a body, perpendicular to z
+m.faces() - m.faces(z="min")        # all but the bottom one
 ```
 
-Si solo queda `cerca=((x, y, z), distancia)`, la selección depende de coordenadas fijas. Revísala si cambias medidas.
+If only `near=((x, y, z), distance)` is left, the selection depends on fixed coordinates. Check it if you change dimensions.
 
-## Modificar la geometría
+## Modifying the geometry
 
-- `partir` corta un cuerpo con un plano. Sirve para mallar con hexaedros o para cargar solo una parte de una cara.
-- `unir` funde cuerpos en uno. `unir_caras` los pega y cada uno conserva su material: así se simula un contacto pegado.
-- Dos cuerpos que se tocan **no** están pegados hasta usar `unir_caras`. No hay contacto con separación ni fricción.
-- `importar` lee archivos STEP, IGES y BREP.
+- `split` cuts a body with a plane. Use it to mesh with hexahedra or to load only part of a face.
+- `unite` merges bodies into one. `bond` joins them and each one keeps its material: this simulates a bonded contact.
+- Two touching bodies are **not** bonded until you use `bond`. There is no contact with separation or friction.
+- `import_cad` reads STEP, IGES and BREP files.
 
-Como el modelo es un script, puedes usar ciclos y fórmulas:
+As the model is a script, you can use loops and formulas:
 
 ```python
 for i in range(6):
-    m.restar(placa, m.cilindro((20 + 30 * i, 25, -1), "z", radio, espesor + 2))
+    m.subtract(plate, m.cylinder((20 + 30 * i, 25, -1), "z", radius, thickness + 2))
 ```
 
-## Controlar la malla
+## Materials
 
-- `mallado(tamano=5)` fija el tamaño general. El orden 2 (el normal) da mejores esfuerzos que el orden 1.
-- `refinar(zona, tamano=1)` usa elementos más pequeños en una cara, arista, punto o cuerpo.
-- `dividir_aristas(aristas, 12, progresion=1.3)` pone 12 elementos en cada arista, cada uno 1.3 veces mayor que el anterior al alejarse de los extremos. Con `hacia="centro"` o `hacia=m.caras(x=0)` se concentran en otro lado.
-- `capas(caras, espesor=0.1, n=4, crecimiento=1.3)` pone elementos delgados junto a una superficie, hacia adentro. Sirve para un calentamiento brusco o un esfuerzo que cambia mucho cerca de la pared.
-- `forma_caras(caras, "cuadrilateros")` elige triángulos o cuadriláteros en unas caras.
+Materials are defined and assigned once, in the **Geometry** tab, and serve every analysis. With a single material you do not need to assign it. To change one, choose its name in **Define or edit a material**, or right-click it in the **Model** panel.
 
-### Método de cada sólido
+Leave empty the properties you do not use. Each property has two modes:
 
-Sin elegir nada, los sólidos se mallan con tetraedros. En **Método de malla** eliges otro para cada uno:
+- **Constant**: one value for every temperature.
+- **From file**: the values at several temperatures, read from a text file. Between two points the program interpolates linearly; outside the file it uses the value at the end.
 
-| Método | Cuándo usarlo | En el script |
+The file starts with the name of the property and the units, followed by one point per line:
+
+```
+# MYONX_PROPERTY: YOUNGS_MODULUS
+# UNITS: degC, Pa
+20, 200e9
+200, 190e9
+400, 170e9
+```
+
+| Property | Header name | In the script |
 |---|---|---|
-| Automática | Quieres hexaedros donde se pueda y tetraedros en lo demás | `malla_automatica()` |
-| Hexaedros ordenados | Cuerpos de seis caras de cuatro lados | `estructurar(cuerpo, 20, 4, 4, progresion=(1.2, 1, 1))` |
-| Barrido por capas | Una cara que se repite hasta la opuesta, recta o girando: placas con agujeros, tubos, discos | `barrer(cuerpo, capas=10)` |
-| Tetraedros | Cualquier forma. `"delaunay"` es el más resistente, `"frontal"` da elementos más parejos y `"hxt"` es el más rápido en mallas grandes | `tetraedros(cuerpo, algoritmo="hxt")` |
-| Hexaedros en cualquier forma | Avanzado: parte cada tetraedro en cuatro hexaedros, que quedan deformados. Suele dar mejor resultado dejar los tetraedros | `dividir_en_hexaedros(cuerpo)` |
+| Young's modulus | `YOUNGS_MODULUS` | `E` |
+| Poisson's ratio | `POISSON_RATIO` | `nu` |
+| Density | `DENSITY` | `density` |
+| Thermal conductivity | `THERMAL_CONDUCTIVITY` | `conductivity` |
+| Specific heat | `SPECIFIC_HEAT` | `specific_heat` |
+| Thermal expansion | `THERMAL_EXPANSION` | `expansion` |
 
-Donde un sólido de hexaedros está pegado a uno de tetraedros, el programa pone pirámides en el de tetraedros para que todos los nodos coincidan.
+- **Template...** saves an example file with the right header, ready to edit.
+- **Plot curve** shows the curve as the solver reads it, with its table. Move the cursor over the plot to read values.
+- The units are only a label: the program does not convert them. Use the same units as in the rest of the model.
+- If the file is in the folder of the script, or below it, the path is relative: you can move the whole folder.
 
-### Mallar un solo sólido
-
-En **Térmico** o **Estructural**, haz clic derecho sobre un sólido, en la vista o en el panel **Modelo**, y elige **Mallar solo este sólido**. Si hay varios elegidos, se mallan todos ellos.
-
-- Los demás sólidos no se tocan: conservan su malla o se ven transparentes si aún no tienen.
-- En una cara pegada a un sólido que ya tiene malla, se usan sus mismos nodos. Por eso cuenta el orden: malla primero el más importante.
-- Un ajuste que agregues después no cambia los sólidos ya mallados así. Para usarlo, haz clic derecho y malla el sólido otra vez. La excepción es el orden de los elementos, que es el mismo en todo el modelo.
-- Dos sólidos pegados van juntos (elige los dos) si ambos se dividen en hexaedros, si ambos son ordenados de tetraedros, o si unas capas delgadas pasan de uno al otro.
-- **Quitar su malla** la borra sin cambiar la de los demás. **Malla** (F6) y **Resolver** (F7) completan los sólidos que falten.
-
-Cada paso queda en el script como `m.mallar(cuerpo)` o `m.quitar_malla(cuerpo)`, en el orden en que lo hiciste. Si mallas otra vez un sólido y ves dos líneas iguales, no borres la primera: sus vecinos usan esos nodos. El ejemplo `malla por metodos`, en **Archivo > Ejemplos**, usa varios métodos en una pieza.
-
-### Saber si basta
-
-Para saber si la malla es suficiente, redúcela a la mitad y resuelve otra vez. Si el resultado cambia poco, basta. En una esquina entrante sin redondeo, el esfuerzo crece sin límite al refinar: agrega el redondeo real.
-
-## Análisis térmico y su efecto en la estructura
-
-1. En **Geometría**, define el material con todo lo que vas a usar: `conductividad`, `E`, `nu` y `dilatacion`. Para un transitorio agrega `densidad` y `calor_especifico`. Si defines otra vez un material con el mismo nombre, reemplaza al anterior completo.
-2. En **Térmico**, ajusta su malla y agrega temperaturas, convección, flujo o calor generado. Una cara sin nada está aislada.
-3. Usa **Resolver > Temperatura permanente** o **Temperatura transitoria**.
-4. En **Estructural**, ajusta su malla y define los apoyos.
-5. Presiona **Pasar temperaturas a la malla estructural**. Elige el instante, si es un transitorio, y la temperatura sin esfuerzos. La vista muestra las temperaturas ya interpoladas en la malla estructural.
-6. Usa **Resolver > Análisis estructural**.
-
-Las temperaturas calculadas se guardan mientras el programa está abierto. Si solo cambias la parte estructural, no se calculan otra vez.
-
-En el script, cada parte empieza con `m.analisis("termico")` o `m.analisis("estructural")`. Lo que ajustes de la malla después de esa línea vale solo para ese análisis:
+In the script, a property can also be a table:
 
 ```python
-m.analisis("termico")
-m.mallado(8)
-termico = m.resolver_termico()
-m.analisis("estructural")
-m.mallado(5)
-m.aplicar_temperatura(termico, sin_esfuerzos=20)
-r = m.resolver()
+m.material("steel", E="properties/E.csv", nu=0.3, expansion=[(20, 11.5e-6), (400, 13.5e-6)])
 ```
 
-Las propiedades pueden depender de la temperatura. Entre puntos se interpola:
+## Controlling the mesh
+
+- `mesh_settings(size=5)` sets the general size. Order 2 (the default) gives better stresses than order 1.
+- `refine(region, size=1)` uses smaller elements on a face, edge, point or body.
+- `divide_edges(edges, 12, ratio=1.3)` places 12 elements on each edge, each one 1.3 times larger than the previous one away from the ends. With `toward="center"` or `toward=m.faces(x=0)` they concentrate elsewhere.
+- `inflation(faces, thickness=0.1, n=4, growth=1.3)` places thin elements next to a surface, inward. Use it for sudden heating or for stresses that change quickly near a wall.
+- `face_mesh(faces, "quadrilaterals")` chooses triangles or quadrilaterals on faces.
+
+### Method of each solid
+
+By default, solids are meshed with tetrahedra. **Mesh method** sets another one for each solid:
+
+| Method | When to use it | In the script |
+|---|---|---|
+| Automatic | You want hexahedra where possible and tetrahedra elsewhere | `automatic_mesh()` |
+| Mapped hexahedra | Bodies with six four-sided faces | `mapped_mesh(body, 20, 4, 4, ratio=(1.2, 1, 1))` |
+| Sweep | A face that repeats up to the opposite one, straight or revolved: plates with holes, tubes, disks | `sweep_mesh(body, layers=10)` |
+| Tetrahedra | Any shape. `"delaunay"` is the most robust, `"frontal"` gives more regular elements and `"hxt"` is the fastest for large meshes | `tetrahedra(body, algorithm="hxt")` |
+| Hexahedra in any shape | Advanced: splits each tetrahedron into four distorted hexahedra. Keeping the tetrahedra is usually better | `split_into_hexahedra(body)` |
+
+Where a hexahedral solid is bonded to a tetrahedral one, the program places pyramids in the tetrahedral one so that all the nodes match.
+
+### Meshing a single solid
+
+In **Thermal** or **Structural**, right-click a solid, in the view or in the **Model** panel, and choose **Mesh only this solid**. If several are selected, all of them are meshed.
+
+- The other solids do not change: they keep their mesh, or look transparent if they have none yet.
+- On a face bonded to a solid already meshed, its nodes are used. So the order matters: mesh the most important one first.
+- A setting added later does not change solids already meshed this way. To apply it, mesh the solid again. The exception is the element order, which is the same in the whole model.
+- Two bonded solids go together (select both) if both are split into hexahedra, if both are mapped with tetrahedra, or if inflation layers go from one to the other.
+- **Remove mesh** deletes it without changing the others. **Mesh** (F6) and **Solve** (F7) complete the missing solids.
+
+Each step stays in the script as `m.generate_mesh(body)` or `m.clear_mesh(body)`, in the order you did it. If you mesh a solid again and see two equal lines, do not delete the first one: its neighbors use those nodes. The example `Mesh methods`, in **File > Examples**, uses several methods in one part.
+
+### Is the mesh fine enough?
+
+Halve the element size and solve again. If the result changes little, it is enough. At a reentrant corner without a fillet, the stress grows without limit as you refine: add the real fillet.
+
+## Thermal analysis and its effect on the structure
+
+1. In **Geometry**, define the material with everything you will use: thermal conductivity, Young's modulus, Poisson's ratio and thermal expansion. For a transient analysis add density and specific heat.
+2. In **Thermal**, set its mesh and add temperatures, convection, heat flux or heat generation. A face without loads is insulated.
+3. Use **Solve > Steady-state thermal** or **Transient thermal**.
+4. In **Structural**, set its mesh and define the supports.
+5. Open **Temperature mapping** and choose where the temperatures come from. Press **Interpolate**: the view shows them on the structural mesh.
+6. Use **Solve > Structural analysis**.
+
+**Temperature mapping** accepts:
+
+- **From a thermal result of this model**: the result of the Thermal tab. In a transient analysis, choose the time point.
+- **From a thermal results file (.myx)**: the result of another Myon-X model, saved in its results folder. It must have the same geometry, in the same position and units; the mesh can be different.
+- **Uniform temperature or function**: a number or a function `T(x, y, z)`.
+
+The **stress-free temperature** is the one at which the solid has no thermal strain.
+
+Computed temperatures are kept while the program is open. If you only change the structural part, they are not computed again.
+
+In the script, each part starts with `m.analysis("thermal")` or `m.analysis("structural")`. The mesh settings after that line apply only to that analysis:
 
 ```python
-m.material("acero", E=[(20, 200e3), (400, 170e3), (600, 100e3)], nu=0.3, dilatacion=12e-6)
+m.analysis("thermal")
+m.mesh_settings(8)
+thermal = m.solve_thermal()
+m.analysis("structural")
+m.mesh_settings(5)
+m.apply_temperature(thermal, stress_free=20)
+r = m.solve()
 ```
 
-El coeficiente de convección puede cambiar con el tiempo o con la temperatura. En la convección natural depende de la diferencia entre la superficie y el fluido:
+To use a file: `m.apply_temperature("other_results/thermal_thermal.myx", stress_free=20)`.
+
+The film coefficient can change with time or temperature. In natural convection it depends on the difference between the surface and the fluid:
 
 ```python
-m.conveccion(m.caras(z="max"), [(0, 0), (20, 6), (100, 9)], 20, segun="diferencia")
+m.convection(m.faces(z="max"), [(0, 0), (20, 6), (100, 9)], 20, varies_with="difference")
 ```
 
-Hay un ejemplo completo: `disco de freno`, en **Archivo > Ejemplos**.
+There is a complete example: `Brake disk`, in **File > Examples**.
 
-## Barras y vigas
+## Beams and trusses
 
-**Archivo > Nueva estructura de barras** cambia los formularios. Los nodos y elementos se numeran desde 1. En las vigas, indica hacia dónde va el peralte: `0, 0, 1` para una viga horizontal y `1, 0, 0` para una columna.
+**File > New frame model** changes the forms. Nodes and elements are numbered from 1. For beams, give the direction of the depth: `0, 0, 1` for a horizontal beam and `1, 0, 0` for a column.
 
-En los resultados puedes ver la deformada y los diagramas de fuerza axial, cortante, torsión y momento.
+In the results you can see the deformed shape and the diagrams of axial force, shear, torsion and bending moment.
 
-## Ver los resultados
+## Results
 
-- Haz clic en la pieza para leer el valor en un nodo.
-- **Deformada** agranda los desplazamientos para que se vean. El número es cuántas veces; vacío, lo elige el programa.
-- **Corte** muestra el interior.
-- En un transitorio, mueve el tiempo con el control deslizante.
-- Con `r.guardar_vtk("salida.vtk")` en el script, los resultados se abren en ParaView.
+- Click the part to read the value at a node.
+- **Deformed shape** scales the displacements so that they can be seen. The number is the scale factor; empty, the program chooses it.
+- **Section** shows the interior.
+- In a transient analysis, move the time with the slider.
 
-Si el modelo no se ha guardado, los archivos que cree el script quedan en la última carpeta que usaste o en Documentos.
+### Output files
 
-## Usar el programa sin ventana
+When you solve a saved script, Myon-X creates a folder next to it. For `bracket.py` it is `bracket_results`:
 
-`estructural.exe` ejecuta un modelo en una consola. Está en la carpeta de instalación:
+| File | Content |
+|---|---|
+| `thermal.out`, `structural.out` | Everything the console showed in that analysis; `solve.out` if you solved the whole script |
+| `thermal_<name>.myx`, `structural_<name>.myx` | Complete result, with its mesh. The thermal one can be used in **Temperature mapping** |
+| `*.vtk` | Mesh and result, to open them in ParaView |
+| `*.csv` | Values at every node, to open them in a spreadsheet |
+
+`<name>` is the variable of the result in the script. Solving again replaces the files of that analysis. **Solve > Open results folder** opens it. If the script has not been saved, these files are not written.
+
+## Scripts from version 0.5
+
+Commands used to be in Spanish. When you open one of those scripts, the program converts its commands to English and says so in Messages. The file does not change until you save it. Your variables and comments stay as they were.
+
+## Running without the window
+
+`myonx.exe` runs a model in a console. It is in the installation folder:
 
 ```
-"%LOCALAPPDATA%\Programs\Myon-X\estructural.exe" modelo.py
+"%LOCALAPPDATA%\Programs\Myon-X\myonx.exe" model.py
 ```
 
-Si actualizaste desde una versión anterior, la carpeta sigue llamándose `Analisis estructural`.
+If you updated from an early version, the folder may still be called `Analisis estructural`. With `--validate --detail` instead of the model, it repeats the comparison with known solutions.
 
-Con `--validar --detalle` en lugar del modelo, repite la comparación con soluciones conocidas.
+## What it does not do
 
-## Qué no hace
+- Only linear static structural analysis: no plasticity, large displacements, buckling or vibrations.
+- No contact with separation or friction.
+- No radiation.
+- It does not read thermal results from other programs.
+- If the conductivity or the film coefficient change enormously within a few degrees, the solution stops with an error.
 
-- Solo análisis estático lineal: sin plasticidad, grandes desplazamientos, pandeo ni vibraciones.
-- Sin contacto con separación o fricción.
-- Sin radiación.
-- Si la conductividad o el coeficiente de convección cambian muchísimo en pocos grados, el cálculo se detiene con un error.
-
-Comprueba siempre las reacciones y el orden de magnitud con un cálculo a mano antes de usar un resultado.
+Always check the reactions and the order of magnitude with a hand calculation before using a result.

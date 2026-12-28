@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..conversion import convertir
 from ..errores import ModelError
 from ..model import FrameModel
 from .vigia import Alto, HaceFalta, Vigia
@@ -80,6 +81,7 @@ def _escribir_resultados(vigia, nombres, apartado, carpeta, resumenes):
 
 def _ejecutar(archivo, salida, modo, original, apartado, guardados, resultados):
     codigo = Path(archivo).read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+    codigo = convertir(codigo)
     archivo = Path(original or archivo).resolve()
     guardados = Path(guardados) if guardados else None
     if guardados:

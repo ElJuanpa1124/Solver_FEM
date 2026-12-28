@@ -388,7 +388,7 @@ class Vista(QtInteractor):
             ),
         )  # fmt: skip
         nodo = anterior.get("node") if anterior and anterior["r"] is r else None
-        self._resultado = dict(r=r, valores=valores, campo=campo, escala=escala)
+        self._resultado = dict(r=r, values=valores, field=campo, escala=escala)
         if r["clase"] == "barras":
             self._resultado_barras(r, campo, valores, escala, colores)
         else:

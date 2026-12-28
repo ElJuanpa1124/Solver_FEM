@@ -17,6 +17,7 @@ import numpy as np
 
 from . import __version__
 from .errores import ModelError
+from .informe import informar
 from .mesh import Bloque, Malla
 
 NUMEROS_CSV = 5e6  # con más, el .csv de un transitorio lleva solo el instante final
@@ -166,6 +167,8 @@ def leer_termico(ruta):
     from .termico import ThermalResults
 
     nombre = Path(ruta).name
+    if not zipfile.is_zipfile(ruta):
+        raise ModelError(f"{nombre} is not a results file of Myon-X")
     try:
         with np.load(ruta, allow_pickle=False) as z:
             d = {k: z[k] for k in z.files}
@@ -177,6 +180,7 @@ def leer_termico(ruta):
             Bloque(b["kind"], d[f"block{k}"], b["body"]) for k, b in enumerate(json.loads(str(d["blocks"])))
         ]
         mesh = Malla(d["nodes"], bloques)
+        informar(f"{nombre}: thermal result, {len(mesh.nodes)} nodes, {len(d['times'])} time point(s)")
         return ThermalResults.de_archivo(mesh, d["times"], d["T"], bool(d["transient"]))
     except ModelError:
         raise

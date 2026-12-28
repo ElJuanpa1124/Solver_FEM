@@ -48,7 +48,7 @@ def kattan_15_1():
     f = np.zeros((8, 3))
     f[[2, 3, 6, 7], 1] = [3.125, 6.25, 6.25, 3.125]
     r = solve(Malla(x, [Bloque("tet4", con)]), {1: MaterialSolido(210e6, 0.3)}, a, f)
-    s = r.esfuerzos_elemento[0][:, 0]
+    s = r.element_stresses[0][:, 0]
     return [
         *_filas("u3", r.u[2], [-0.0004e-5, 0.6082e-5, 0.0090e-5], 5e-10),
         *_filas("u4", r.u[3], [-0.0127e-5, 0.6078e-5, 0.0056e-5], 5e-10),
@@ -94,7 +94,7 @@ def _tension(kind):
         a.agregar(borde, d, exacto[borde, k])
     r = solve(mesh, {b.body: MaterialSolido(E, nu) for b in mesh.bloques}, a, np.zeros_like(x))
     m.close()
-    s = np.concatenate([e.reshape(-1, 6) for e in r.esfuerzos_elemento])
+    s = np.concatenate([e.reshape(-1, 6) for e in r.element_stresses])
     return [
         *_filas("maximum error of u", np.abs(r.u - exacto).max() / (p / E), 0, 1e-8),
         *_filas("minimum and maximum sx", [s[:, 0].min() / p, s[:, 0].max() / p], [1, 1], 1e-6),
@@ -242,7 +242,7 @@ def nafems_le10():
     r = m.solve()
     sy = r.at((2, 0, 0.6), "sy")
     m.close()
-    return _rel("sy en D", sy, -5.38e6, 0.02)
+    return _rel("sy at D", sy, -5.38e6, 0.02)
 
 
 def _aristas_de(m, faces):

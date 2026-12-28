@@ -11,7 +11,8 @@ from .guion import TERMICOS, cuantos
 @dataclass(frozen=True)
 class Campo:
     """tipo: numero, expresion, vector, texto, cuerpo, cuerpos, caras, aristas, puntos, zona,
-    archivo, resultados (un archivo), termico (un resultado del script), propiedad, material u opcion. Con `clave` se escribe clave=valor; vacío, se omite."""
+    archivo, resultados (un archivo .myx), termico (un resultado del script), nombre_material, propiedad,
+    material u opcion. Con `clave` se escribe clave=valor; vacío, se omite."""
 
     etiqueta: str
     tipo: str = "numero"
@@ -56,7 +57,7 @@ AYUDA_GRUPOS = {
     "Materials": "Define materials once, for the thermal and the structural analysis, and assign them to bodies.",
     "Mesh": "Element size, order and local refinement of the mesh of this analysis.",
     "Mesh method": "Choose how each body is meshed: mapped, swept, tetrahedral or automatic.",
-    "Temperature mapping": "Interpolate a temperature field onto the structural mesh, from this model or from a results file.",
+    "Temperature mapping": "Interpolate a temperature field onto the structural mesh, from this or another model.",
     "Supports and loads": "Boundary conditions of the structural analysis.",
     "Thermal loads": "Boundary conditions of the thermal analysis.",
     "Solve": "Run the analysis and show its results.",
@@ -159,7 +160,7 @@ SOLIDO = [
     Comando("Modify", "Delete", "delete", (C("Bodies", "bodies"),), nota="Removes the bodies from the model."),
     Comando(
         "Materials", "Define or edit a material", "material",
-        (C("Name", "material", "steel", ayuda="Choose an existing material to edit it, or type a new name."),
+        (C("Name", "nombre_material", "steel", ayuda="Choose an existing material to edit it, or type a new name."),
          C("Young's modulus E", "propiedad", "200e9", "E", opcional=True, ayuda=_propiedad),
          C("Poisson's ratio", "propiedad", "0.3", "nu", opcional=True, ayuda=_propiedad),
          C("Density", "propiedad", "", "density", opcional=True, ayuda=_propiedad),
@@ -254,19 +255,12 @@ SOLIDO = [
         "elements.",
     ),
     Comando(
-        ACOPLAR, "From a results file: Myon-X, Ansys, other", "apply_temperature",
-        (C("Results file", "resultados", ayuda="Myon-X (.myx), Ansys Mechanical export, APDL PRNSOL listing, or a table "
-           "with columns x, y, z, temperature."),
-         C("Node coordinates file", "resultados", clave="nodes", opcional=True,
-           ayuda="Only for listings without coordinates, such as PRNSOL,TEMP: the NLIST listing of the same model."),
-         C("Coordinate scale", defecto="", clave="scale", opcional=True,
-           ayuda="Factor from the units of the file to those of the model: 0.001 if the file is in mm and the model in "
-           "m."),
+        ACOPLAR, "From a thermal results file (.myx)", "apply_temperature",
+        (C("Results file", "resultados", ayuda="File thermal_....myx in the results folder of another script."),
          _instante, _libre),
         lugar="acoplar",
-        nota="Ansys Mechanical: right-click the temperature result, Export, Export Text File, with node locations "
-        "included. Ansys APDL: the listings of PRNSOL,TEMP and NLIST. The file must describe the same geometry, in the "
-        "same position.",
+        nota="Uses the thermal result of another Myon-X model. It must have the same geometry, in the same position and "
+        "units; the mesh can be different.",
     ),
     Comando(
         ACOPLAR, "Uniform temperature or function", "apply_temperature",
@@ -394,6 +388,10 @@ BARRAS = [
 ]  # fmt: skip
 
 
+def entre_comillas(v):
+    return f'"{v}"' if v.isprintable() and not set("\"'\\") & set(v) else repr(v)
+
+
 def escribir(comando, valores, modelo, variable=""):
     """La línea de script de un comando con el texto de cada campo."""
     partes = []
@@ -403,8 +401,8 @@ def escribir(comando, valores, modelo, variable=""):
             if c.opcional:
                 continue
             raise ModelError(f"missing: {c.etiqueta}")
-        if c.tipo in ("texto", "file"):
-            v = repr(v).replace("'", '"') if not set("\"'\\") & set(v) else repr(v)
+        if c.tipo in ("texto", "file", "resultados", "nombre_material"):
+            v = entre_comillas(v)
         elif c.tipo == "vector" and cuantos(v) > 1:
             v = f"({v})"
         if cuantos(v) != 1 and not (c.tipo == "bodies" and cuantos(v)):

@@ -555,7 +555,7 @@ class _Limites:
 
 
 class ThermalResults:
-    """Temperaturas y flujos de calor. En régimen permanente hay un solo instante."""
+    """Temperatures and heat fluxes. A steady-state result has a single time point."""
 
     def __init__(self, problema, times, T, nodal_heat, is_transient):
         self.mesh, self.materials = problema.mesh, problema.materials
@@ -577,7 +577,7 @@ class ThermalResults:
         return {**self.__dict__, "_problema": None, "model": None}
 
     def temperature(self, time=None):
-        """Temperatura de cada nodo. Interpola entre los instantes guardados; sin tiempo, el último."""
+        """Temperature of each node. Interpolates between the saved time points; without time, the last one."""
         if time is None:
             return self.T[-1].copy()
         if not self.is_transient:
@@ -590,7 +590,7 @@ class ThermalResults:
         return (1 - s) * self.T[i - 1] + s * self.T[i]
 
     def heat_flux(self, time=None):
-        """Flujo de calor en cada nodo (nodos, 3), promediado entre elementos del mismo material."""
+        """Heat flux at each node (nodes, 3), averaged between elements of the same material."""
         T, n = self.temperature(time), len(self.mesh.nodes)
         salida, mayor = np.zeros((n, 3)), np.full(n, -1.0)
         por_material = {}
@@ -612,7 +612,7 @@ class ThermalResults:
         return salida
 
     def field(self, name="T", time=None):
-        """Un valor por nodo: T, qx, qy, qz o q (magnitud del flujo)."""
+        """One value per node: T, qx, qy, qz or q (magnitude of the flux)."""
         if name == "T":
             return self.temperature(time)
         if name in ("qx", "qy", "qz"):
@@ -625,15 +625,15 @@ class ThermalResults:
         return int(np.linalg.norm(self.mesh.nodes - np.asarray(point, float), axis=1).argmin())
 
     def at(self, point, time=None):
-        """Temperatura en cualquier punto del sólido."""
+        """Temperature at any point of the solid."""
         return float(interpolar(self.mesh, self.temperature(time), _punto(point), margen=0.15)[0])
 
     def history(self, point):
-        """(tiempos, temperaturas) en un punto."""
+        """(times, temperatures) at a point."""
         return self.times.copy(), interpolar(self.mesh, self.T.T, _punto(point), margen=0.15)[0]
 
     def maximum(self, name="T", time=None):
-        """(valor, punto) donde el resultado es mayor."""
+        """(value, point) where the result is highest."""
         c = self.field(name, time)
         i = int(c.argmax())
         return float(c[i]), self.mesh.nodes[i].copy()
@@ -651,7 +651,7 @@ class ThermalResults:
         return "\n".join(lineas)
 
     def save_vtk(self, file, time=None):
-        """Escribe la malla, la temperatura y el flujo para abrirlos en ParaView."""
+        """Writes the mesh, the temperature and the flux to open them in ParaView."""
         T, q = self.temperature(time), self.heat_flux(time)
         with open(file, "w", encoding="ascii") as a:
             self.mesh.escribir_vtk(a)

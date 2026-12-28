@@ -1,4 +1,4 @@
-# Uso, desde la carpeta del proyecto: pyinstaller empaquetado/estructural.spec
+# Uso, desde la carpeta del proyecto: pyinstaller empaquetado/myonx.spec
 # Deja en dist/Myon-X la aplicación de ventana y el programa de consola, que además hace
 # los cálculos de la ventana.
 import os
@@ -10,8 +10,8 @@ from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 raiz = os.path.dirname(SPECPATH)
 # Los modelos son scripts del usuario: PyInstaller no puede ver qué módulos importan.
 modulos = ["csv", "dataclasses", "datetime", "itertools", "json", "random", "statistics"]
-modulos += ["estructural." + m for m in ("geometria", "validacion_solidos", "validacion_termica", "validacion_mallado")]
-modulos += ["estructural.aplicacion.trabajador", "gmsh", "pyamg"]
+modulos += ["myonx." + m for m in ("geometria", "validacion_solidos", "validacion_termica", "validacion_mallado")]
+modulos += ["myonx.aplicacion.trabajador", "gmsh", "pyamg"]
 # La biblioteca de Gmsh no está junto a gmsh.py sino en la carpeta lib (Lib en Windows).
 base = Path(sysconfig.get_path("data"))
 gmsh = [p for d in ("lib", "Lib") for p in (base / d).glob("*gmsh*") if p.suffix == ".dll" or ".so" in p.name]
@@ -39,7 +39,7 @@ def programa(a, nombre, con_consola):
 
 
 COLLECT(
-    programa(consola, "estructural", True), consola.binaries, consola.datas,
+    programa(consola, "myonx", True), consola.binaries, consola.datas,
     programa(ventana, "Myon-X", False), ventana.binaries, ventana.datas,
     name="Myon-X", upx=False,
 )

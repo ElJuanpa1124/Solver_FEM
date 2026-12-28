@@ -10,9 +10,10 @@ import pytest
 from myonx.aplicacion import catalogo, guion
 from myonx.errores import ModelError
 from myonx.geometria import SolidModel
-from myonx.modelo import FrameModel
+from myonx.model import FrameModel
 
 EJEMPLOS = Path(__file__).parent.parent / "ejemplos"
+VIEJOS = Path(__file__).parent / "scripts_0_5"
 
 
 # ---- cambios al texto del script ------------------------------------------------------
@@ -58,8 +59,8 @@ def test_no_inserta_donde_no_puede():
 
 
 def test_nombres_y_modelo():
-    assert guion.nombre_libre("caja = 1\ncaja2 = 3", "box") == "caja3"
-    assert guion.nombre_libre('m.analysis("caja")  # caja', "box") == "box"
+    assert guion.nombre_libre("box = 1\nbox2 = 3", "box") == "box3"
+    assert guion.nombre_libre('m.analysis("box")  # box', "box") == "box"
     assert guion.variable_del_modelo("from e import FrameModel\nq = FrameModel('plane')") == ("q", "barras")
     assert guion.variable_del_modelo("a = (") is None
 
@@ -70,19 +71,19 @@ def test_los_comandos_existen_y_aceptan_sus_campos(lista, clase):
     for k in lista:
         firma = inspect.signature(getattr(clase, k.metodo))
         firma.bind(None, *(1 for c in k.campos if not c.clave), **{c.clave: 1 for c in k.campos if c.clave})
-        relleno = {"body": "a", "bodies": "a, b", "faces": "m.faces()", "edges": "m.edges()",
-                   "points": "m.points()", "region": "m.faces()", "material": '"acero"', "section": '"viga"',
+        relleno = {"body": "a", "bodies": "a, b", "faces": "m.faces()", "propiedad": "1", "edges": "m.edges()",
+                   "points": "m.points()", "region": "m.faces()", "material": '"acero"', "termico": "t", "resultados": "a.myx", "nombre_material": "a", "section": '"viga"',
                    "file": r"C:\nuevo\pieza.step"}  # fmt: skip
         orden = catalogo.escribir(k, [c.defecto or relleno.get(c.tipo, "") for c in k.campos], "m", k.base)
 
         class Doble:
-            caras = aristas = puntos = lambda self: 1
+            faces = edges = points = lambda self: 1
 
             def __getattr__(self, nombre):
                 assert nombre == k.metodo
                 return lambda *a, **kw: firma.bind(None, *a, **kw)
 
-        exec(orden, {"m": Doble(), "a": 1, "b": 2, "thermal": 3})
+        exec(orden, {"m": Doble(), "a": 1, "b": 2, "t": 4, "thermal": 3})
 
 
 def test_formulario_rechaza_lo_que_no_se_entiende():
@@ -140,31 +141,31 @@ def comando(v, titulo, **campos):
 
 def test_modelar_y_resolver_con_la_ventana(ventana):
     v = ventana
-    comando(v, "Caja", Medidas="4, 1, 1")
+    comando(v, "Box", Dimensions="4, 1, 1")
     v.comandos._agregar(), esperar(v)
-    comando(v, "Definir un material")
+    comando(v, "Define or edit a material")
     v.comandos._agregar(), esperar(v)
     # Clic en la cara de enfrente: la vista mira desde +x.
     v.vista.view_yz()
     v.vista.render()
-    comando(v, "Fuerza total")
+    comando(v, "Total force")
     w, h = v.vista.render_window.GetSize()
     v.vista.clic(w // 2, h // 2)
     assert v.comandos.entradas[0].text() == 'm.faces(x="max")'
     v.comandos._agregar(), esperar(v)
-    comando(v, "Apoyo", Zona='m.faces(x="min")')
+    comando(v, "Support", Region='m.faces(x="min")')
     v.comandos._agregar(), esperar(v)
-    comando(v, "Análisis estructural")
+    comando(v, "Structural analysis")
     v.comandos._agregar(), esperar(v)
     assert v.escena["error"] is None, v.escena["error"]
     (r,) = v.escena["resultados"]
-    assert r["campos"]["uz"].min() < 0 and v.que.currentText() == "Resultado: resultado"
+    assert r["campos"]["uz"].min() < 0 and v.que.currentText() == "Result: result"
     for k in range(v.campo.count()):
         v.campo.setCurrentIndex(k)
     v.corte.setCurrentIndex(2)
     v.bordes.setChecked(True)
     v.vista.clic(w // 2, h // 2)
-    assert " en (" in v.estado.text()
+    assert " at (" in v.estado.text()
     v.corte.setCurrentIndex(0)
 
 
@@ -184,7 +185,7 @@ def test_error_marca_la_linea_y_conserva_la_vista(ventana):
     v = ventana
     v.editor.poner(v.editor.codigo() + "m.fillet(c, m.edges(x=99), 1)\n")
     v.ejecutar("geometria"), esperar(v)
-    assert v.editor.linea_error == 5 and "vacía" in v.estado.text()
+    assert v.editor.linea_error == 5 and "empty" in v.estado.text()
 
 
 def test_la_seleccion_no_pasa_a_otra_vista(ventana):
@@ -195,11 +196,11 @@ def test_la_seleccion_no_pasa_a_otra_vista(ventana):
         None,
     )
     esperar(v)
-    comando(v, "Presión")
+    comando(v, "Pressure")
     esperar(v)
     v.vista.elegir([next(x for x, e in v._modelo()["expresiones"].items() if "((35, 10, 2.5)" in e)])
     v._selecciono()
-    assert "((35, 10, 2.5)" in v.comandos.entradas[0].text() and "coordenadas fijas" in v.estado.text()
+    assert "((35, 10, 2.5)" in v.comandos.entradas[0].text() and "fixed coordinates" in v.estado.text()
     v.tabla.item(0, 1).setText("20")
     esperar(v)
     assert v.comandos.entradas[0].text() == ""
@@ -218,11 +219,11 @@ def test_malla_sin_calculo_y_varios_modelos(ventana):
         None,
     )
     v.ejecutar("mesh"), esperar(v)
-    assert v.que.currentText() == "Malla de a"
-    v.que.setCurrentText("Estructura de b")
+    assert v.que.currentText() == "Mesh of a"
+    v.que.setCurrentText("Structure of b")
     assert v.comandos.modelo == "b" and v.comandos.tipo == "barras"
     v.ejecutar("solve"), esperar(v)
-    assert "ningún cálculo" in v.estado.text()
+    assert "no analysis" in v.estado.text()
 
 
 def test_guardar_sin_perder_nada(ventana, tmp_path, monkeypatch):
@@ -235,15 +236,15 @@ def test_guardar_sin_perder_nada(ventana, tmp_path, monkeypatch):
     respuestas = []
     monkeypatch.setattr(v, "_acepta", lambda p: (respuestas.append(p), False)[1])
     ruta.write_text("otro")
-    assert not v.guardar() and ruta.read_text() == "otro" and "Otro programa" in respuestas[0]
+    assert not v.guardar() and ruta.read_text() == "otro" and "Another program" in respuestas[0]
     monkeypatch.setattr("myonx.aplicacion.ventana.QFileDialog.getSaveFileName", lambda *a: (str(tmp_path / "ñu"), ""))
-    assert not v.guardar(True) and "ya existe" in respuestas[1]
+    assert not v.guardar(True) and "already exists" in respuestas[1]
     assert [p.name for p in tmp_path.iterdir()] == ["ñu.py"]
 
 
 def test_archivos_del_usuario_con_nombres_de_modulos(ventana, tmp_path):
     v = ventana
-    (tmp_path / "estructural.py").write_text("raise RuntimeError\n")
+    (tmp_path / "myonx.py").write_text("raise RuntimeError\n")
     ruta = tmp_path / "random.py"
     ruta.write_text("from myonx import FrameModel\nm = FrameModel()\n")
     v.abrir(ruta), esperar(v)
@@ -264,7 +265,7 @@ def test_sonda_en_cuerpos_que_solo_se_tocan(ventana):
     px, _ = v.vista._proyectar(np.array([[0.97, 0, 0.5], [1.03, 0, 0.5]]))
     for p, valor in zip(px, ("100", "0")):
         v.vista.clic(*p)
-        assert v.estado.text().startswith(f"Temperatura = {valor} en"), v.estado.text()
+        assert v.estado.text().startswith(f"Temperature = {valor} at"), v.estado.text()
 
 
 def test_no_elige_lo_que_esta_tapado(ventana):
@@ -293,10 +294,10 @@ def test_detener(ventana):
     while time.time() - inicio < 0.5:
         v.app.processEvents()
     v.parar(), esperar(v, 10)
-    assert v.estado.text() == "Detenido"
+    assert v.estado.text() == "Stopped"
 
 
-@pytest.mark.parametrize("nombre", ["disco_de_freno", "portico_3d", "armadura_parametrica", "bloque_partido", "malla_por_metodos"])
+@pytest.mark.parametrize("nombre", ["brake_disk", "space_frame", "parametric_truss", "split_block", "mesh_methods"])
 def test_ejemplos_en_la_ventana(ventana, nombre):
     v = ventana
     v.abrir(EJEMPLOS / f"{nombre}.py", ejemplo=True)
@@ -318,44 +319,46 @@ def test_termico_y_estructural_por_separado(ventana):
     esperar(v)
     assert not v.mallar.isEnabled()
     for titulo, campos in (
-        ("Ajustes generales", {"Tamaño del elemento": "0.6"}),
-        ("Temperatura fija", {"Zona": 'm.faces(x="min")', "Temperatura": "100"}),
-        ("Temperatura fija", {"Zona": 'm.faces(x="max")', "Temperatura": "20"}),
+        ("General settings", {"Element size": "0.6"}),
+        ("Prescribed temperature", {"Region": 'm.faces(x="min")', "Temperature": "100"}),
+        ("Prescribed temperature", {"Region": 'm.faces(x="max")', "Temperature": "20"}),
     ):
         v.poner_apartado("thermal")
         comando(v, titulo, **campos)
         v.comandos._agregar(), esperar(v)
     v.mallar.trigger(), esperar(v)
-    assert v.que.currentText() == "Malla" and not v.hecho["structural"]["mallas"]
-    comando(v, "Temperatura permanente")
+    assert v.que.currentText() == "Mesh" and not v.hecho["structural"]["mallas"]
+    comando(v, "Steady-state thermal")
     v.comandos._agregar(), esperar(v)
-    assert v.que.currentText() == "Resultado: termico" and not v.aviso.isVisible()
+    assert v.que.currentText() == "Result: thermal" and not v.aviso.isVisible()
     v.poner_apartado("structural")
-    comando(v, "Ajustes generales", **{"Tamaño del elemento": "0.35"})
+    comando(v, "General settings", **{"Element size": "0.35"})
     v.comandos._agregar(), esperar(v)
-    comando(v, "Apoyo", Zona='m.faces(x="min")')
+    comando(v, "Support", Region='m.faces(x="min")')
     v.comandos._agregar(), esperar(v)
-    # El botón escribe el paso en el script, interpola y muestra las temperaturas en la otra malla.
+    # La acción abre la sección, que escribe el paso en el script, interpola y lo muestra en la otra malla.
     v.pasar.trigger()
-    assert v.dialogo.isVisible() and not v.dialogo.campos["time"].isVisible()
-    v.dialogo.campos["stress_free"].setText("frío (")
-    v.dialogo.campos["aceptar"]()
-    assert v.dialogo.isVisible()
-    v.dialogo.campos["stress_free"].setText("20")
-    v.dialogo.campos["aceptar"](), esperar(v)
-    assert v.escena["error"] is None and v.que.currentText() == "Resultado: Temperatura interpolada"
+    assert v.apartado == "structural" and v.comandos.comando.grupo == catalogo.ACOPLAR
+    e = dict(zip((c.etiqueta for c in v.comandos.comando.campos), v.comandos.entradas))
+    assert e["Thermal result"].currentText() == "thermal"
+    e["Stress-free temperature"].setText("frío (")
+    v.comandos._agregar()
+    assert v._proceso is None and "apply_temperature" not in v.editor.codigo()
+    e["Stress-free temperature"].setText("20")
+    v.comandos._agregar(), esperar(v)
+    assert v.escena["error"] is None and v.que.currentText() == "Result: Mapped temperature"
     (r,) = v.hecho["structural"]["resultados"]
     assert r["campos"]["T"] == pytest.approx(100 - 20 * r["mesh"]["points"][:, 0])
-    comando(v, "Análisis estructural")
+    comando(v, "Structural analysis")
     v.comandos._agregar(), esperar(v)
-    assert v.escena["error"] is None and "ya calculadas" in v._texto_corrida
+    assert v.escena["error"] is None and "already computed" in v._texto_corrida
     codigo = v.editor.codigo()
     exec(compile(codigo, "x", "exec"), {"__name__": "x"})
     # Cambiar lo estructural no invalida lo térmico; cambiar lo térmico, sí.
     v.editor.poner(codigo.replace("0.35", "0.4"))
     assert v.aviso.isVisible()
     v.poner_apartado("thermal")
-    assert v.que.currentText() == "Resultado: termico" and not v.aviso.isVisible()
+    assert v.que.currentText() == "Result: thermal" and not v.aviso.isVisible()
     v.editor.poner(codigo.replace(", 100)", ", 90)"))
     assert v.aviso.isVisible()
 
@@ -374,7 +377,7 @@ def test_barras_solido_y_termicos_en_una_lista(ventana):
     )
     v.ejecutar("solve"), esperar(v)
     assert v.escena["error"] is None, v.escena["error"]
-    for texto in ("Estructura de b", "Geometría de s", "Estructura de b", "Resultado: rb", "Geometría de s"):
+    for texto in ("Structure of b", "Geometry of s", "Structure of b", "Result: rb", "Geometry of s"):
         v.que.setCurrentText(texto)
         assert v.que.currentText() == texto
     for a in ("thermal", "structural", "geometria"):
@@ -383,13 +386,12 @@ def test_barras_solido_y_termicos_en_una_lista(ventana):
             if k < v.que.count():
                 v.que.setCurrentIndex(k)
         if v.comandos.tipo == "barras":
-            v.que.setCurrentText("Geometría de s")
+            v.que.setCurrentText("Geometry of s")
     assert not v.fallos and not v.aviso.isVisible()
     termica, myonx = (v.hecho[a]["mallas"][1]["points"] for a in ("thermal", "structural"))
     assert len(termica) < len(myonx)
     v.pasar.trigger()
-    assert v.dialogo.campos["source"].currentText() == "ts[0]"
-    v.dialogo.reject()
+    assert v.comandos.entradas[0].currentText() == "ts[0]" and v.comandos.entradas[2].text() == "20"
     # Con dos modelos, cualquier cambio en el script marca como viejo lo calculado.
     v.poner_apartado("thermal")
     v.editor.poner(v.editor.codigo() + "\nx = 1\n")
@@ -406,11 +408,11 @@ def test_resaltar_filtrar_y_contar_cuerpos(ventana):
         None,
     )
     esperar(v)
-    comando(v, "Restar")
+    comando(v, "Subtract")
     filas = v._rama_cuerpos()
     filas[1].setSelected(True)
     assert v.vista.seleccion == [(3, 1)] and v.vista._actores["faces"].prop.opacity < 1
-    assert "Cuerpo perno1 (volumen 0.56" in v.mensajes.toPlainText().split("\n")[-2]
+    assert "Body perno1 (volume 0.56" in v.mensajes.toPlainText().split("\n")[-2]
     assert v.comandos.entradas[0].currentText() == "perno1"
     v.filtro.setText("PERNO")
     assert [f.isHidden() for f in filas] == [True, False, False]
@@ -430,14 +432,14 @@ def test_resaltar_filtrar_y_contar_cuerpos(ventana):
     assert v.vista.seleccion == [(3, 0), (3, 2)] and filas[0].isSelected() and filas[2].isSelected()
     # En un comando de caras, un cuerpo vale por todas sus caras.
     v.poner_apartado("structural")
-    comando(v, "Presión")
+    comando(v, "Pressure")
     filas = v._rama_cuerpos()
     filas[2].setSelected(True)
     assert v.comandos.entradas[0].text() == "m.faces(perno2)"
-    v.seleccionar.setCurrentText("Caras")
+    v.seleccionar.setCurrentText("Faces")
     v.vista.clic(*p[0])
     assert v.vista.seleccion[0][0] == 2 and not v.arbol.selectedItems()
-    assert "Cara m.faces(" in v.mensajes.toPlainText() and "de placa)" in v.mensajes.toPlainText()
+    assert "Face m.faces(" in v.mensajes.toPlainText() and "of placa" in v.mensajes.toPlainText()
 
 
 # ---- malla de un solo sólido --------------------------------------------------------------------
@@ -452,7 +454,7 @@ def test_mallas_aparte_en_el_script():
     uno, _ = guion.insertar(codigo, "m.generate_mesh(a)", "model", "m", "thermal")
     dos, _ = guion.insertar(uno, "m.mesh_settings(2)", "model", "m", "thermal")
     tres, _ = guion.insertar(dos, "m.generate_mesh(b, m.bodies[2])", "model", "m", "thermal")
-    assert [x for x in tres.split("\n") if ".mal" in x] == [
+    assert [x for x in tres.split("\n") if "_mesh(" in x or "mesh_settings" in x] == [
         "m.mesh_settings(1)", "m.generate_mesh(a)", "m.mesh_settings(2)", "m.generate_mesh(b, m.bodies[2])",
     ]  # fmt: skip
     assert guion.mallas_aparte(tres, "m", "thermal") == ["a", "b", "m.bodies[2]"]
@@ -471,9 +473,9 @@ def test_volver_a_mallar_un_solido_conserva_a_los_demas():
     for solidos in (["b"], ["b"], ["a"], ["b"]):
         c, _ = guion.mallar_aparte(c, solidos, "m", "thermal")
     # La primera de b se queda: a usa sus nodos. Repetirla sin nada en medio sí la reemplaza.
-    assert mallas(c) == ["mallar(b)", "mallar(a)", "mallar(b)"]
+    assert mallas(c) == ["generate_mesh(b)", "generate_mesh(a)", "generate_mesh(b)"]
     c, _ = guion.quitar_malla(c, ["b"], "m", "thermal")
-    assert mallas(c) == ["mallar(b)", "mallar(a)", "quitar_malla(b)"] and guion.mallas_aparte(c, "m", "thermal") == ["a"]
+    assert mallas(c) == ["generate_mesh(b)", "generate_mesh(a)", "clear_mesh(b)"] and guion.mallas_aparte(c, "m", "thermal") == ["a"]
     c, _ = guion.quitar_malla(c, ["a"], "m", "thermal")
     assert guion.mallas_aparte(c, "m", "thermal") == []
     # Lo demás del renglón y los comentarios se quedan.
@@ -528,14 +530,14 @@ def test_clic_derecho_malla_solo_ese_solido(ventana):
     assert "senalado" in v.vista.renderer.actors
     menu.close(), v.app.processEvents()
     assert "senalado" not in v.vista.renderer.actors
-    opciones(menu)["Mallar solo este sólido"].trigger(), esperar(v)
+    opciones(menu)["Mesh only this solid"].trigger(), esperar(v)
     assert v.escena["error"] is None and "m.generate_mesh(b)\n" in v.editor.codigo()
-    assert v.que.currentText() == "Malla" and len(volumenes(v)) == 1 and not v.aviso.isVisible()
+    assert v.que.currentText() == "Mesh" and len(volumenes(v)) == 1 and not v.aviso.isVisible()
     # Desde la vista de la malla: el que sigue, que no tiene variable, y luego quitar el primero.
     v.vista.view_xz()
     v.vista.render()
     antes = v._calculado()["mallas"][0]
-    opciones(derecho((2.5, 0, 0.5)))["Mallar solo este sólido"].trigger(), esperar(v)
+    opciones(derecho((2.5, 0, 0.5)))["Mesh only this solid"].trigger(), esperar(v)
     assert "m.generate_mesh(m.bodies[2])\n" in v.editor.codigo() and len(volumenes(v)) == 2
     ahora = v._calculado()["mallas"][0]
     ids = v._modelo()["bodies"][1]["ids"]
@@ -547,7 +549,7 @@ def test_clic_derecho_malla_solo_ese_solido(ventana):
     assert np.array_equal(puntos(antes), puntos(ahora))
     # Mallar otra vez b no cambia al vecino, que usa sus nodos; quitarle la malla, tampoco.
     ids = v._modelo()["bodies"][2]["ids"]
-    comando(v, "Refinar una zona", Zona="b", Tamaño="0.1")
+    comando(v, "Refine a region", Region="b", Size="0.1")
     v.comandos._agregar(), esperar(v)
     v.mallar_solidos(["b"], "structural"), esperar(v)
     otra = v._calculado()["mallas"][0]
@@ -556,12 +558,12 @@ def test_clic_derecho_malla_solo_ese_solido(ventana):
     v.vista.view_xz()
     v.vista.render()
     menu = derecho((1.5, 0, 0.5))
-    opciones(menu)["Quitar su malla"].trigger(), esperar(v)
+    opciones(menu)["Remove mesh"].trigger(), esperar(v)
     assert "m.clear_mesh(b)" in v.editor.codigo() and volumenes(v) == set(ids)
     assert np.array_equal(puntos(v._calculado()["mallas"][0]), puntos(ahora))
     # Malla completa los que faltan.
     v.mallar.trigger(), esperar(v)
-    assert len(volumenes(v)) == 3 and "Se conserva la malla de 1" in v._texto_corrida
+    assert len(volumenes(v)) == 3 and "The mesh of 1" in v._texto_corrida
     menu.close()
 
 
@@ -573,33 +575,33 @@ def test_menu_en_el_arbol_y_formularios_con_el_solido(ventana):
     v._menu_del_arbol(v.arbol.visualItemRect(v._rama_cuerpos()[0]).center())
     m = opciones(v.menu)
     v.menu.close()
-    assert "Quitar su malla" not in m
-    m["Tamaño de sus elementos..."].trigger()
+    assert "Remove mesh" not in m
+    m["Element size..."].trigger()
     assert v.comandos.entradas[0].text() == "a" and v.lado.currentWidget() is v.comandos
     v.comandos.entradas[1].setText("0.2")
     v.comandos._agregar(), esperar(v)
     v._abrir_menu([0], v.pos())
     metodos = next(a.menu() for a in v.menu.actions() if a.menu())
-    next(a for a in metodos.actions() if a.text().startswith("Hexaedros ordenados")).trigger()
+    next(a for a in metodos.actions() if a.text().startswith("Mapped hexahedra")).trigger()
     v.menu.close()
     assert v.comandos.entradas[0].currentText() == "a"
     v.comandos._agregar(), esperar(v)
     v._abrir_menu([0], v.pos())
-    opciones(v.menu)["Mallar solo este sólido"].trigger(), esperar(v)
+    opciones(v.menu)["Mesh only this solid"].trigger(), esperar(v)
     v.menu.close()
     assert v.escena["error"] is None and {t for t, _, _ in v._calculado()["mallas"][0]["bloques"]} == {25}
     # Un ajuste nuevo no toca lo ya mallado, y volver a mallar el sólido sí lo usa.
-    comando(v, "Dividir aristas", Aristas='m.edges(a, y="min", z="min")', Divisiones="3")
+    comando(v, "Edge divisions", Edges='m.edges(a, y="min", z="min")', Divisions="3")
     v.comandos._agregar(), esperar(v)
-    assert "Conservan la malla que ya tenían: a." in v.mensajes.toPlainText()
+    assert "keep their existing mesh: a." in v.mensajes.toPlainText()
     exec(compile(v.editor.codigo(), "x", "exec"), {"__name__": "x"})
     # En la pestaña Geometría se escoge para qué análisis.
     v.poner_apartado("geometria")
     v._abrir_menu([0, 1], v.pos())
     m = opciones(v.menu)
     v.menu.close()
-    assert "Quitar su malla del análisis térmico" in m and "Quitar su malla del análisis estructural" not in m
-    m["Mallar solo estos 2 sólidos (análisis estructural)"].trigger(), esperar(v)
+    assert "Remove mesh from the thermal analysis" in m and "Remove mesh from the structural analysis" not in m
+    m["Mesh only these 2 solids (structural analysis)"].trigger(), esperar(v)
     assert v.apartado == "structural" and len(volumenes(v)) == 2
     v.poner_apartado("thermal")
     v.quitar_malla(["a"], "thermal"), esperar(v)
@@ -615,11 +617,138 @@ def test_malla_mezclada_se_dibuja_con_piramides(ventana):
     assert v.vista._actores["solido"].mapper.dataset.n_cells and v.vista.cuerpo_en(5, 5) is None
 
 
+# ---- materiales, archivos y carpeta de salida ------------------------------------------------
+def campo(v, etiqueta):
+    return next(e for c, e in zip(v.comandos.comando.campos, v.comandos.entradas) if c.etiqueta == etiqueta)
+
+
+def test_poner_material_reemplaza_o_agrega():
+    codigo = "m = X()\nm.material('a', E=1,\n    nu=0.3)\nc = m.box()\nm.analysis('thermal')\nt = m.solve_thermal()\n"
+    assert guion.leer_material(codigo, "m", "a") == {"E": "1", "nu": "0.3"}
+    nuevo, linea = guion.poner_material(codigo, 'm.material("a", E=2)', "m", "a")
+    assert linea == 2 and nuevo.count("material") == 1 and "c = m.box()" in nuevo
+    nuevo, linea = guion.poner_material(codigo, 'm.material("b", E=2)', "m", "b")
+    renglones = nuevo.split("\n")
+    assert renglones[linea - 1] == 'm.material("b", E=2)' and linea <= renglones.index("m.analysis('thermal')")
+    assert guion.leer_material(codigo, "m", "b") is None
+
+
+def test_material_constante_y_desde_archivo(ventana, tmp_path, monkeypatch):
+    v = ventana
+    (tmp_path / "datos").mkdir()
+    archivo = tmp_path / "datos" / "E.csv"
+    archivo.write_text("# MYONX_PROPERTY: YOUNGS_MODULUS\n# UNITS: degC, Pa\n20, 200e9\n400, 170e9\n")
+    ruta = tmp_path / "modelo.py"
+    ruta.write_text("from myonx import SolidModel\nm = SolidModel()\nc = m.box((0, 0, 0), (1, 1, 1))\n")
+    v.abrir(ruta), esperar(v)
+    comando(v, "Define or edit a material")
+    # Los materiales solo se definen en Geometría.
+    k = v.comandos.comando
+    assert k.apartados == ("geometria",)
+    e = campo(v, "Young's modulus E")
+    assert e.botones.isHidden()
+    e.modo.setCurrentText("From file")
+    e._ver()
+    assert "choose a file" in v.comandos.error.text()
+    monkeypatch.setattr("myonx.aplicacion.formulario.QFileDialog.getOpenFileName", lambda *a: (str(archivo), ""))
+    e.buscar.click()
+    assert e.entrada.text() == "datos/E.csv" and not v.comandos.error.isVisible()
+    e.ver.click()
+    assert e.ventana.isVisible() and e.ventana.tabla.rowCount() == 2 and "Young" in e.ventana.windowTitle()
+    v.app.processEvents()
+    e.ventana.close()
+    # Un archivo de otra propiedad se rechaza con una explicación.
+    otra = campo(v, "Density")
+    otra.modo.setCurrentText("From file")
+    otra.entrada.setText("datos/E.csv")
+    otra.ver.click()
+    assert "YOUNGS_MODULUS" in v.comandos.error.text()
+    # La plantilla se puede leer tal como se guarda.
+    plantilla = tmp_path / "rho.csv"
+    monkeypatch.setattr("myonx.aplicacion.formulario.QFileDialog.getSaveFileName", lambda *a: (str(plantilla), ""))
+    otra.muestra.click()
+    assert otra.entrada.text() == "rho.csv" and otra._leer()
+    v.comandos._agregar(), esperar(v)
+    assert v.escena["error"] is None, v.escena["error"]
+    assert 'm.material("steel", E="datos/E.csv", nu=0.3, density="rho.csv")\n' in v.editor.codigo()
+    # Editarlo desde el modelo parte de lo que tiene y reemplaza su línea.
+    v._editar_material("steel")
+    e = campo(v, "Young's modulus E")
+    assert e.modo.currentText() == "From file" and e.entrada.text() == "datos/E.csv"
+    e.modo.setCurrentText("Constant")
+    e.entrada.setText("210e9")
+    v.comandos._agregar(), esperar(v)
+    codigo = v.editor.codigo()
+    assert codigo.count("m.material(") == 1 and 'E=210e9, nu=0.3, density="rho.csv"' in codigo
+
+
+def test_carpeta_de_resultados_y_archivo_termico(ventana, tmp_path):
+    v = ventana
+    base = "from myonx import SolidModel\nm = SolidModel()\nc = m.box((0, 0, 0), (4, 1, 1))\nm.mesh_settings(0.6)\n"
+    ruta = tmp_path / "barra.py"
+    ruta.write_text(
+        base + "m.material('x', conductivity=5)\nm.temperature(m.faces(x='min'), 100), m.temperature(m.faces(x='max'), 20)\n"
+        "thermal = m.solve_thermal()\n"
+    )
+    v.abrir(ruta), esperar(v)
+    v.poner_apartado("thermal")
+    v.ejecutar("solve", "thermal"), esperar(v)
+    carpeta = tmp_path / "barra_results"
+    assert {p.name for p in carpeta.iterdir()} == {
+        "thermal.out", "thermal_thermal.myx", "thermal_thermal.vtk", "thermal_thermal.csv",
+    }, v.mensajes.toPlainText()  # fmt: skip
+    # Otro modelo de la misma pieza, con otra malla, usa ese archivo.
+    v._cargar(base.replace("0.6", "0.4") + "m.material('x', 200e9, 0.3, expansion=1e-5)\n", None), esperar(v)
+    comando(v, "From a thermal results file (.myx)")
+    campo(v, "Results file").setText((carpeta / "thermal_thermal.myx").as_posix())
+    v.comandos._agregar(), esperar(v)
+    assert v.escena["error"] is None, v.escena["error"]
+    assert v.que.currentText() == "Result: Mapped temperature"
+    (r,) = v.hecho["structural"]["resultados"]
+    assert r["campos"]["T"] == pytest.approx(100 - 20 * r["mesh"]["points"][:, 0])
+    # La acción F8 abre el formulario del archivo con lo que ya dice el script.
+    v.poner_apartado("geometria")
+    v.pasar.trigger()
+    assert campo(v, "Results file").text().endswith("thermal_thermal.myx")
+
+
+@pytest.mark.parametrize("nombre", ["disco_de_freno", "malla_por_metodos", "portico_3d"])
+def test_abre_scripts_de_la_version_en_espanol(ventana, tmp_path, nombre):
+    v = ventana
+    viejo = (VIEJOS / f"{nombre}.py").read_bytes()
+    ruta = tmp_path / "viejo.py"
+    ruta.write_bytes(viejo)
+    v.abrir(ruta), esperar(v)
+    assert v.escena["error"] is None, v.escena["error"]
+    assert "converted to English" in v.mensajes.toPlainText() and v.editor.document().isModified()
+    assert ruta.read_bytes() == viejo
+    assert v.guardar() and b"from myonx" in ruta.read_bytes()
+
+
+def test_descripciones_al_dejar_el_cursor(ventana):
+    from PySide6.QtGui import QAction
+    from PySide6.QtWidgets import QAbstractButton, QStyle
+
+    from myonx.aplicacion.ventana import Estilo
+
+    v = ventana
+    assert Estilo().styleHint(QStyle.SH_ToolTip_WakeUpDelay) == 500
+    acciones = [a for a in v.findChildren(QAction) if a.text() and not a.isSeparator() and a.parent() is v]
+    assert len(acciones) > 20 and not [a.text() for a in acciones if a.toolTip() in ("", a.text(), a.text().strip("."))]
+    for lista in (catalogo.SOLIDO, catalogo.BARRAS):
+        assert not [k.titulo for k in lista if not k.nota] and not [k.grupo for k in lista if k.grupo not in catalogo.AYUDA_GRUPOS]
+    for k in catalogo.SOLIDO:
+        v.comandos.elegir(k)
+        assert not [b.text() for b in v.comandos.campos.findChildren(QAbstractButton) if b.text() and not b.toolTip()], k.titulo
+    propios = [b for b in v.findChildren(QAbstractButton) if b.text() and b.isVisible()]
+    assert not [b.text() for b in propios if not b.toolTip()]
+
+
 def test_probar_no_se_queda_esperando_si_falta_el_archivo(ventana, tmp_path):
     from myonx.aplicacion.ventana import _probar
 
     assert _probar(None, ventana, str(tmp_path / "no.py"), str(tmp_path / "a.png")) == 1
-    assert "no existe" in (tmp_path / "a.txt").read_text(encoding="utf-8")
+    assert "not found" in (tmp_path / "a.txt").read_text(encoding="utf-8")
 
 
 def test_la_guia_cabe_y_se_cierra_con_la_ventana(ventana):
@@ -656,7 +785,7 @@ def test_cada_orden_va_en_su_apartado():
     ]  # fmt: skip
     assert guion.temperatura_actual(codigo) == {"source": "t", "stress_free": "30"}
     assert guion.resultados_termicos(codigo) == [("t", False)]
-    assert "resolver()" not in guion.sin_estructural(codigo) and "solve_thermal" in guion.sin_estructural(codigo)
+    assert "m.solve()" not in guion.sin_estructural(codigo) and "solve_thermal" in guion.sin_estructural(codigo)
 
 
 @pytest.mark.parametrize(
@@ -671,7 +800,7 @@ def test_cada_orden_va_en_su_apartado():
 def test_una_carga_siempre_va_antes_de_su_calculo(resto):
     codigo = "def calcular(q):\n    return q.solve()\nm = X()\nm.b()\n" + resto
     lineas = guion.insertar(codigo, "a", "model", "m", "structural")[0].split("\n")
-    calculo = next(k for k, x in enumerate(lineas) if "= calcular(" in x or ("resolver()" in x and "return" not in x))
+    calculo = next(k for k, x in enumerate(lineas) if "= calcular(" in x or ("m.solve()" in x and "return" not in x))
     assert lineas.index("a") <= calculo
     if "thermal" in resto and "calcular" not in resto:
         with pytest.raises(ModelError, match="by hand"):

@@ -11,12 +11,14 @@ from pathlib import Path
 import gmsh
 import numpy as np
 
-from . import externas, solidos, termico
+from . import solidos, termico
+from .archivos import localizar
 from .errores import ModelError
 from .informe import informar
 from .mallador import ALGORITMO_2D, ALGORITMO_3D, Ajustes, Mallador, avances, ensamblar
 from .piezas import Piezas, Topologia
 from .propiedades import MaterialSolido, Pelicula, Serie
+from .salida import leer_termico
 
 EJES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
 GDL = ("ux", "uy", "uz")
@@ -50,7 +52,7 @@ def _positivo(name, v):
 
 
 class Body:
-    """Referencia a un cuerpo. Sigue siendo válida después de partirlo, unirlo o moverlo."""
+    """Reference to a body. It stays valid after splitting, uniting or moving it."""
 
     def __init__(self, model, ids, name):
         self.model, self.ids, self.name = model, set(ids), name
@@ -71,7 +73,7 @@ class Body:
 
     @property
     def box(self):
-        """(mínimo, máximo) de la caja que lo contiene."""
+        """(minimum, maximum) of its bounding box."""
         self.model._activar()
         c = np.array([gmsh.model.occ.getBoundingBox(3, i) for i in self.ids])
         return c[:, :3].min(0), c[:, 3:].max(0)
@@ -84,10 +86,10 @@ class Body:
 
 
 class Selection:
-    """Caras, aristas o puntos que cumplen una condición.
+    """Faces, edges or points that meet a condition.
 
-    La condición se evalúa al usarse, así que sigue valiendo si la geometría cambia.
-    Se combinan con +, - y &.
+    The condition is evaluated when it is used, so it stays valid if the geometry changes.
+    Combine them with +, - and &.
     """
 
     def __init__(self, model, dim, buscar, texto):
@@ -122,15 +124,15 @@ class Selection:
 
     @property
     def measure(self):
-        """Área de las caras o longitud de las aristas."""
+        """Area of the faces or length of the edges."""
         return sum(gmsh.model.occ.getMass(self.dim, i) for i in self.ids)
 
 
 class SolidModel:
-    """Sólidos 3D: geometría, malla, cargas y solución estática lineal.
+    """3D solids: geometry, mesh, loads and linear static or thermal solution.
 
-    Usa cualquier sistema de unidades coherente. Dos cuerpos que se tocan no están
-    pegados hasta que los juntas con `unir_caras` (conservan su material) o `unir`.
+    Use any consistent system of units. Two touching bodies are not bonded until you
+    join them with `bond` (each keeps its material) or `unite`.
     """
 
     def __init__(self, name="model"):
@@ -154,7 +156,7 @@ class SolidModel:
         self._otros = {}  # {análisis: (ajustes, mallas)} de los que no están en curso
 
     def close(self):
-        """Libera la memoria de Gmsh. Los resultados ya calculados siguen siendo válidos."""
+        """Frees the memory of Gmsh. Results already computed stay valid."""
         self._activar()
         gmsh.model.remove()
 
@@ -181,14 +183,14 @@ class SolidModel:
         return c
 
     def box(self, corner, dimensions):
-        """Bloque de `medidas` (dx, dy, dz) desde `esquina`."""
+        """Block of `dimensions` (dx, dy, dz) from `corner`."""
         p, d = _vector(corner), _vector(dimensions)
         for v in d:
             _positivo("each dimension", v)
         return self._nuevo(lambda: gmsh.model.occ.addBox(*p, *d), "box")
 
     def cylinder(self, base, axis, radius, height=None, angle=360):
-        """Cilindro desde el centro de la `base`. Sin `altura` mide lo que mide `eje`."""
+        """Cylinder from the center of its `base`. Without `height`, it is as long as `axis`."""
         p, d = _vector(base), _vector(axis)
         if height is not None:
             d = _unitario(d) * _positivo("height", height)
@@ -211,7 +213,7 @@ class SolidModel:
         return self._nuevo(lambda: gmsh.model.occ.addTorus(*p, radius, tube_radius), "torus")
 
     def elliptic_cylinder(self, center, radius_x, radius_y, height):
-        """Cilindro de base elíptica en el plano X-Y, extruido en Z."""
+        """Cylinder with an elliptical base in the X-Y plane, extruded along Z."""
         p = _vector(center)
         _positivo("radius_x", radius_x), _positivo("radius_y", radius_y), _positivo("height", height)
 
@@ -243,12 +245,12 @@ class SolidModel:
         return o.addPlaneSurface(lazos)
 
     def extrude(self, profile, vector, holes=()):
-        """Extruye un polígono, dado por puntos (x, y) o (x, y, z), a lo largo de `vector`."""
+        """Extrudes a polygon, given by points (x, y) or (x, y, z), along `vector`."""
         v = _vector(vector)
         return self._nuevo(lambda: self._extruir(self._poligono(profile, holes), v), "extrusion")
 
     def revolve(self, profile, point, axis, angle=360, holes=()):
-        """Gira un polígono alrededor del eje que pasa por `punto`."""
+        """Rotates a polygon about the axis through `point`."""
         p, e = _vector(point), _unitario(axis)
 
         def crear():
@@ -269,10 +271,10 @@ class SolidModel:
         return self._nuevo(crear, "revolution")
 
     def import_cad(self, file, unit=None):
-        """Importa los sólidos de un archivo STEP, IGES o BREP y devuelve una lista de cuerpos.
+        """Imports the solids of a STEP, IGES or BREP file and returns a list of bodies.
 
-        `unidad` ("M", "MM", "INCH") convierte las medidas del archivo; sin ella se
-        conservan sus números.
+        `unit` ("M", "MM", "INCH") converts the dimensions of the file; without it the
+        numbers are kept.
         """
         ruta = Path(file)
         if not ruta.is_file():
@@ -290,7 +292,7 @@ class SolidModel:
         return [self._registrar([i], ruta.stem) for i in ids]
 
     def export_cad(self, file):
-        """Guarda la geometría (.step, .brep) o la malla (.msh, .stl, .inp, ...)."""
+        """Saves the geometry (.step, .brep) or the mesh (.msh, .stl, .inp, ...)."""
         self._activar()
         gmsh.write(str(file))
 
@@ -375,7 +377,7 @@ class SolidModel:
             )
 
     def unite(self, *bodies):
-        """Funde varios cuerpos en uno solo, sin frontera entre ellos y con el material del primero."""
+        """Merges several bodies into one, without boundaries and with the material of the first."""
         cs = self._lista(bodies)
         if len(cs) < 2:
             raise ModelError("unite needs at least two bodies")
@@ -407,7 +409,7 @@ class SolidModel:
         return cs[0]
 
     def subtract(self, body, *tools, keep=False):
-        """Quita de `cuerpo` el volumen de las herramientas, que desaparecen salvo `conservar`."""
+        """Removes from `body` the volume of the tools, which disappear unless `keep` is set."""
         (c,), hs = self._lista([body]), self._lista(tools)
         self._activar()
         # Se resta una copia: la herramienta conservada quedaría pegada al hueco sin pedirlo.
@@ -422,7 +424,7 @@ class SolidModel:
         return gmsh.model.occ.copy([(3, i)])[0]
 
     def intersect(self, body, *others):
-        """Deja en `cuerpo` solo el volumen que comparte con los otros."""
+        """Leaves in `body` only the volume it shares with the others."""
         (c,), hs = self._lista([body]), self._lista(others)
         for h in hs:
             self._booleana(gmsh.model.occ.intersect, self._dt([c]), self._dt([h]))
@@ -432,10 +434,10 @@ class SolidModel:
         return c
 
     def split(self, body, point, normal, bonded=True):
-        """Corta un cuerpo con un plano y devuelve los pedazos, ordenados según `normal`.
+        """Cuts a body with a plane and returns the pieces, sorted along `normal`.
 
-        Con `unidos` los pedazos siguen pegados por el corte; sin él quedan sueltos.
-        La referencia original abarca todos los pedazos.
+        With `bonded` the pieces stay joined at the cut; without it they are independent.
+        The original reference covers all the pieces.
         """
         (c,) = self._lista([body])
         p, n = _vector(point, "point"), _unitario(normal, "normal")
@@ -477,10 +479,10 @@ class SolidModel:
         return parte
 
     def bond(self, *bodies):
-        """Pega los cuerpos por las caras que se tocan; cada uno conserva su material.
+        """Bonds the bodies at their touching faces; each one keeps its material.
 
-        La malla queda continua en la unión, como un contacto pegado. Devuelve la
-        selección de caras unidas.
+        The mesh is continuous across the joint, as in a bonded contact. Returns the
+        selection of bonded faces.
         """
         cs = self._lista(bodies)
         dt = self._dt(cs)
@@ -512,11 +514,11 @@ class SolidModel:
         return {f: tuple(v) for f, v in r.items() if len(v) == 2}
 
     def fillet(self, body, edges, radius):
-        """Redondea las aristas seleccionadas."""
+        """Rounds the selected edges."""
         return self._borde(body, edges, lambda v, a: gmsh.model.occ.fillet(v, a, [radius]))
 
     def chamfer(self, body, edges, distance):
-        """Hace un chaflán en las aristas seleccionadas."""
+        """Bevels the selected edges."""
 
         def op(v, a):
             faces = [int(gmsh.model.getAdjacencies(1, i)[0][0]) for i in a]
@@ -559,14 +561,14 @@ class SolidModel:
         return self._transformar(bodies, lambda dt: gmsh.model.occ.translate(dt, *v))
 
     def rotate(self, *bodies, point, axis, angle):
-        """Gira en grados alrededor del eje que pasa por `punto`."""
+        """Rotates by an angle in degrees about the axis through `point`."""
         p, e = _vector(point), _unitario(axis)
         return self._transformar(
             bodies, lambda dt: gmsh.model.occ.rotate(dt, *p, *e, math.radians(angle))
         )
 
     def copy(self, body, vector=(0, 0, 0)):
-        """Copia independiente del cuerpo, desplazada por `vector`, con su mismo material."""
+        """Independent copy of the body, displaced by `vector`, with the same material."""
         (c,), v = self._lista([body]), _vector(vector)
         self._activar()
         original = self._dt([c])
@@ -590,28 +592,28 @@ class SolidModel:
 
     # ---- selecciones -----------------------------------------------------------
     def faces(self, body=None, internal=False, **filtros):
-        """Selecciona caras. Los filtros se combinan (todos se deben cumplir):
+        """Selects faces. The filters are combined (all of them must be met):
 
-        x, y, z: la cara está en ese plano; acepta un número, o "min" o "max" para la más
-            lejana de las caras perpendiculares a ese eje.
-        normal: cara plana perpendicular a esa dirección, por ejemplo "z".
-        radio: cara cilíndrica o esférica de ese radio.
-        cerca: (punto, distancia), con el centro de la cara a esa distancia o menos.
-        dentro: ((xmin, ymin, zmin), (xmax, ymax, zmax)), la cara cabe en esa caja.
-        "min" y "max" también cuentan las caras unidas a otro cuerpo.
-        Las caras entre dos cuerpos unidos solo aparecen con `interiores=True`.
+        x, y, z: the face lies on that plane; accepts a number, or "min" or "max" for the
+            farthest of the faces perpendicular to that axis.
+        normal: planar face perpendicular to that direction, for example "z".
+        radius: cylindrical or spherical face with that radius.
+        near: (point, distance), with the center of the face within that distance.
+        inside: ((xmin, ymin, zmin), (xmax, ymax, zmax)), the face fits in that box.
+        "min" and "max" also count the faces bonded to another body.
+        Faces between two bonded bodies only appear with `internal=True`.
         """
         return self._seleccion(2, body, internal, filtros)
 
     def edges(self, body=None, **filtros):
-        """Selecciona aristas con los filtros x, y, z, cerca, dentro, radio y
+        """Selects edges with the filters x, y, z, near, inside, radius and
 
-        direccion: arista recta paralela a esa dirección.
+        direction: straight edge parallel to that direction.
         """
         return self._seleccion(1, body, True, filtros)
 
     def points(self, body=None, **filtros):
-        """Selecciona vértices de la geometría con los filtros x, y, z, cerca y dentro."""
+        """Selects vertices of the geometry with the filters x, y, z, near and inside."""
         return self._seleccion(0, body, True, filtros)
 
     def _seleccion(self, dim, body, internal, filtros):
@@ -732,11 +734,11 @@ class SolidModel:
         self._locales, self._divisiones, self._metodos, self._formas_caras, self._capas = [], [], [], [], []
 
     def analysis(self, name):
-        """Pasa al análisis "termico" o "estructural". Cada uno tiene su propia malla.
+        """Switches to the "thermal" or "structural" analysis. Each one has its own mesh.
 
-        Los ajustes de malla que siguen valen solo para ese análisis. Los que se dieron
-        antes de la primera llamada son comunes a los dos. Se puede volver a uno anterior:
-        conserva sus ajustes y su malla.
+        The mesh settings that follow apply only to that analysis. Those given before the
+        first call are common to both. You can go back to a previous one: it keeps its
+        settings and its mesh.
         """
         if name not in ANALISIS:
             raise ModelError(f"analysis must be {' or '.join(repr(a) for a in ANALISIS)}")
@@ -771,12 +773,12 @@ class SolidModel:
         self._otros = {a: (ajustes, nada) for a, (ajustes, _) in self._otros.items()}
 
     def mesh_settings(self, size=None, order=None, curvature=None, min_size=None):
-        """Ajustes generales de la malla.
+        """General mesh settings.
 
-        tamano: medida de los elementos (por defecto, 1/10 de la caja del modelo).
-        orden: 2 (cuadráticos, recomendado) o 1 (lineales).
-        curvatura: elementos por vuelta completa en caras curvas; 0 lo desactiva.
-        minimo: medida mínima de los elementos (por defecto, 1/200 del tamaño general).
+        size: size of the elements (default: 1/10 of the bounding box of the model).
+        order: 2 (quadratic, recommended) or 1 (linear).
+        curvature: elements per full turn on curved faces; 0 disables it.
+        min_size: smallest element size (default: 1/200 of the general size).
         """
         if size is not None:
             self._general["size"] = _positivo("size", size)
@@ -793,17 +795,17 @@ class SolidModel:
         self._malla = None
 
     def reset_mesh(self):
-        """Borra las mallas y todos sus ajustes, y vuelve a los generales por defecto."""
+        """Deletes the meshes and all their settings, and restores the defaults."""
         self._limpiar_malla_opciones()
         self._malla, self._piezas, self._separados = None, Piezas(), frozenset()
 
     def refine(self, region, size, transition=None):
-        """Usa elementos de `tamano` en una zona.
+        """Uses elements of `size` in a region.
 
-        zona: un cuerpo, una selección de caras, aristas o puntos, una caja
-        ((x1, y1, z1), (x2, y2, z2)) o una esfera (centro, radio). Desde el borde de la
-        zona, el tamaño crece hasta el general en la distancia `alcance` (por defecto,
-        cinco elementos).
+        region: a body, a selection of faces, edges or points, a box
+        ((x1, y1, z1), (x2, y2, z2)) or a sphere (center, radius). From the boundary of the
+        region, the size grows to the general one over the distance `transition` (default:
+        five elements).
         """
         _positivo("size", size)
         if isinstance(region, Body):
@@ -818,11 +820,11 @@ class SolidModel:
         self._malla = None
 
     def divide_edges(self, edges, n, ratio=1, toward="ends"):
-        """Pone exactamente `n` elementos en cada arista.
+        """Places exactly `n` elements along each edge.
 
-        progresion: razón entre un elemento y el siguiente; mayor que 1 los concentra.
-        hacia: dónde se concentran: "extremos", "centro", o una selección de puntos, aristas o
-        caras a la que se acercan.
+        ratio: size ratio between consecutive elements; greater than 1 concentrates them.
+        toward: where they concentrate: "ends", "center", or a selection of points, edges or
+        faces that they approach.
         """
         self._ids(edges, 1)
         if isinstance(toward, str):
@@ -834,13 +836,13 @@ class SolidModel:
         self._malla = None
 
     def mapped_mesh(self, body, nx, ny, nz, ratio=(1, 1, 1), hexahedra=True, ends=""):
-        """Malla ordenada en un cuerpo de seis caras, rectas o curvas.
+        """Structured mesh in a body with six faces, straight or curved.
 
-        nx, ny y nz son los elementos en la dirección más cercana a cada eje. La
-        `progresion` es la razón entre un elemento y el siguiente en cada dirección. En las
-        direcciones de `extremos`, por ejemplo "xz", el tamaño crece desde los dos lados.
-        Con hexaedros=False cada hexaedro se parte en seis tetraedros. Un cuerpo más complejo se
-        puede `partir` en bloques de seis caras. Llamarlo de nuevo reemplaza los ajustes del cuerpo.
+        nx, ny and nz are the elements along the direction closest to each axis. The `ratio`
+        is the size ratio between consecutive elements in each direction. In the directions
+        listed in `ends`, for example "xz", the size grows from both sides. With
+        hexahedra=False each hexahedron is split into six tetrahedra. A more complex body can
+        be cut with `split` into six-faced blocks. Calling it again replaces the settings.
         """
         n = tuple(self._cuenta(v) for v in (nx, ny, nz))
         p = tuple(_positivo("ratio", v) for v in ratio)
@@ -857,20 +859,21 @@ class SolidModel:
         self._malla = None
 
     def automatic_mesh(self, *bodies, sweep=True):
-        """Malla cada cuerpo con hexaedros ordenados si su forma lo permite.
+        """Meshes each body with mapped hexahedra if its shape allows it.
 
-        Prueba primero la malla ordenada, después el barrido (si `barrido` lo permite) y deja con
-        tetraedros los que no admiten ninguno. Las divisiones salen del tamaño de los elementos.
-        Sin cuerpos vale para todos.
+        It tries the mapped mesh first, then the sweep (if `sweep` allows it) and leaves
+        tetrahedra where neither is possible. The divisions follow the element size.
+        Without bodies it applies to all of them.
         """
         self._metodo(bodies, "automatica", {"sweep": bool(sweep)})
 
     def sweep_mesh(self, body, layers=None, source=None, ratio=1, ends=False, elements="hexahedra"):
-        """Malla una cara del cuerpo y la repite por capas hasta la cara opuesta.
+        """Meshes one face of the body and repeats it in layers up to the opposite face.
 
-        Sirve en placas con agujeros, perfiles, tubos y discos, y en tramos que giran alrededor de
-        un eje. `desde` es la cara de origen; sin ella se elige sola. Sin `capas`, su número sale
-        del tamaño de los elementos. Con elementos="prismas" la cara lleva triángulos.
+        It suits plates with holes, profiles, tubes and disks, and segments that revolve about
+        an axis. `source` is the starting face; without it, it is chosen automatically. Without
+        `layers`, their number follows the element size. With elements="prisms" the face has
+        triangles.
         """
         if elements not in ("hexahedra", "prisms"):
             raise ModelError('elements must be "hexahedra" or "prisms"')
@@ -883,24 +886,24 @@ class SolidModel:
         self._metodo([body], "barrida", opciones)
 
     def tetrahedra(self, *bodies, algorithm="delaunay"):
-        """Malla con tetraedros por el método "delaunay", "frontal" o "hxt". Sin cuerpos, en todos."""
+        """Tetrahedral mesh with the "delaunay", "frontal" or "hxt" method. Without bodies, all of them."""
         if algorithm not in ALGORITMO_3D:
             raise ModelError(f"algorithm must be {', '.join(repr(a) for a in ALGORITMO_3D)}")
         self._metodo(bodies, "tetrahedra", {"algorithm": algorithm})
 
     def split_into_hexahedra(self, *bodies):
-        """Malla con tetraedros y parte cada uno en cuatro hexaedros. Sirve en cualquier forma.
+        """Meshes with tetrahedra and splits each one into four hexahedra. It works for any shape.
 
-        Los hexaedros quedan deformados: con el mismo número de nodos, los tetraedros cuadráticos
-        suelen dar mejores esfuerzos. Sin cuerpos vale para todos.
+        The hexahedra are distorted: with the same number of nodes, quadratic tetrahedra usually
+        give better stresses. Without bodies it applies to all of them.
         """
         self._metodo(bodies, "hexahedra", {})
 
     def face_mesh(self, faces, shape="quadrilaterals", algorithm=None):
-        """Malla unas caras con "triangulos" o "cuadrilateros".
+        """Meshes faces with "triangles" or "quadrilaterals".
 
-        algoritmo: "delaunay", "frontal", "adaptado" o "cuadros"; sin él se elige solo. Un cuerpo de
-        tetraedros se une a los cuadriláteros con pirámides.
+        algorithm: "delaunay", "frontal", "meshadapt" or "packing"; without it, it is automatic. A
+        tetrahedral body connects to quadrilaterals with pyramids.
         """
         self._ids(faces, 2)
         if shape not in ("triangles", "quadrilaterals"):
@@ -911,10 +914,10 @@ class SolidModel:
         self._malla = None
 
     def inflation(self, faces, thickness, n=3, growth=1.2, body=None):
-        """Pone `n` capas delgadas de elementos junto a unas caras, hacia adentro del cuerpo.
+        """Places `n` thin element layers next to faces, inward from the body.
 
-        espesor: el de la primera capa, la que toca la superficie. crecimiento: razón entre una
-        capa y la que sigue hacia adentro. cuerpo: en cuál van, si dos comparten la cara.
+        thickness: that of the first layer, the one at the surface. growth: ratio between a layer
+        and the next one inward. body: which one has them, if two share the face.
         """
         self._ids(faces, 2)
         if body is not None:
@@ -984,11 +987,11 @@ class SolidModel:
             field.setAsBackgroundMesh(nuevo("Min", {"FieldsList": usados}))
 
     def generate_mesh(self, *bodies):
-        """Genera la malla con los ajustes actuales y la devuelve.
+        """Generates the mesh with the current settings and returns it.
 
-        Con uno o más cuerpos malla solo esos, sin tocar la malla de los demás. Donde comparten una
-        cara con uno que ya tiene malla, usan sus mismos nodos. Sin cuerpos completa los que faltan:
-        los que se mallaron por separado conservan su malla.
+        With one or more bodies it meshes only those, without changing the others. Where they share
+        a face with one already meshed, they use its nodes. Without bodies it completes the missing
+        ones: those meshed separately keep their mesh.
         """
         self._activar()
         inicio = time.perf_counter()
@@ -1029,7 +1032,7 @@ class SolidModel:
         return mesh
 
     def clear_mesh(self, *bodies):
-        """Quita la malla de unos cuerpos sin tocar la de los demás. Se hace otra vez al mallar o resolver."""
+        """Removes the mesh of some bodies without changing the others. It is made again when meshing or solving."""
         pedidos = set().union(*(c.ids for c in self._lista(bodies)))
         if not pedidos:
             raise ModelError("specify which bodies; to delete all meshes use reset_mesh()")
@@ -1122,11 +1125,11 @@ class SolidModel:
 
     @property
     def mesh(self):
-        """La malla actual. La genera si hace falta."""
+        """The current mesh. It is generated if needed."""
         return self._malla if self._malla is not None else self.generate_mesh()
 
     def quality(self):
-        """Calidad de los elementos: 1 es la forma ideal y 0 o menos es un elemento inválido."""
+        """Element quality: 1 is the ideal shape and 0 or less is an invalid element."""
         return dict(self.mesh.quality)
 
     # ---- materiales, apoyos y cargas ------------------------------------------------
@@ -1134,11 +1137,12 @@ class SolidModel:
         self, name, E=None, nu=0.3, density=None, conductivity=None, specific_heat=None,
         expansion=None, T_expansion=None,
     ):  # fmt: skip
-        """Define un material. Cada propiedad es un número o una tabla [(temperatura, valor), ...].
+        """Defines a material. Each property is a number, a table [(temperature, value), ...] or a file.
 
-        Entre los puntos de una tabla se interpola, y fuera de ellos se usa el valor del
-        extremo. La dilatación es el coeficiente secante medido desde `T_dilatacion`; sin
-        ella, desde la temperatura sin esfuerzos de `aplicar_temperatura`.
+        Values are interpolated between the points of a table; outside them the value at the end is
+        used. A file is a text file with the header "# MYONX_PROPERTY: YOUNGS_MODULUS" (or the name
+        of the property) and rows "temperature, value". `expansion` is the secant coefficient measured
+        from `T_expansion`; without it, from the stress-free temperature of `apply_temperature`.
         """
         self.materials[name] = MaterialSolido(
             E, nu, density, conductivity, specific_heat, expansion, T_expansion
@@ -1146,9 +1150,9 @@ class SolidModel:
         return name
 
     def assign(self, material, *bodies):
-        """Asigna un material a los cuerpos. Con un solo material definido no hace falta.
+        """Assigns a material to the bodies. With a single material this is not needed.
 
-        Los pedazos y las copias que salgan después lo conservan.
+        Pieces and copies made later keep it.
         """
         if material not in self.materials:
             raise ModelError(f"material {material!r} does not exist")
@@ -1166,12 +1170,12 @@ class SolidModel:
         return r
 
     def support(self, region, kind=None, **values):
-        """Restringe caras, aristas o puntos.
+        """Restrains faces, edges or points.
 
-        tipo: "fijo", "normal" (sin fricción: solo impide moverse perpendicular a la
-        cara; sirve como plano de simetría) o una lista como "ux uz". Los `valores`
-        imponen un desplazamiento, por ejemplo uz=-0.001. Sin tipo, restringe solo los
-        ejes con valor, o todos si no hay ninguno.
+        kind: "fixed", "normal" (frictionless: it only prevents motion perpendicular to the face;
+        use it as a symmetry plane) or a list such as "ux uz". The `values` impose a displacement,
+        for example uz=-0.001. Without kind, it restrains only the axes with a value, or all of
+        them if there is none.
         """
         self._ids(region, *((2,) if kind == "normal" else (0, 1, 2)))
         if kind is None:
@@ -1195,70 +1199,69 @@ class SolidModel:
         self._cargas.append((region, kind, valor))
 
     def pressure(self, faces, p):
-        """Presión perpendicular a las caras; positiva empuja hacia adentro.
+        """Pressure normal to the faces; positive pushes inward.
 
-        `p` es un número o una función p(x, y, z), por ejemplo la de un líquido.
+        `p` is a number or a function p(x, y, z), for example that of a liquid.
         """
         if not callable(p) and not math.isfinite(p):
             raise ModelError("the pressure must be a finite number")
         self._carga(faces, (2,), "pressure", p)
 
     def traction(self, faces, t):
-        """Fuerza por unidad de área en ejes globales: tres números o una función t(x, y, z)."""
+        """Force per unit area in global axes: three numbers or a function t(x, y, z)."""
         self._carga(faces, (2,), "traction", t if callable(t) else _vector(t))
 
     def force(self, region, f):
-        """Fuerza total (fx, fy, fz), repartida por área en caras o por igual entre puntos."""
+        """Total force (fx, fy, fz), distributed by area on faces or equally among points."""
         self._carga(region, (0, 2), "force", _vector(f))
 
     def moment(self, faces, m):
-        """Momento total (mx, my, mz) respecto al centroide de las caras, sin fuerza neta."""
+        """Total moment (mx, my, mz) about the centroid of the faces, without net force."""
         self._carga(faces, (2,), "moment", _vector(m))
 
     def gravity(self, g):
-        """Aceleración, por ejemplo (0, 0, -9.81). Necesita la densidad del material."""
+        """Acceleration, for example (0, 0, -9.81). It needs the density of the material."""
         self._gravedad = _vector(g)
 
     # ---- cargas térmicas ----------------------------------------------------------------
     def temperature(self, region, T):
-        """Fija la temperatura de caras, aristas o puntos.
+        """Prescribes the temperature of faces, edges or points.
 
-        En las cargas térmicas, cada valor es un número, una tabla [(tiempo, valor), ...]
-        o una función del tiempo (no de la temperatura). Una cara sin carga térmica está
-        aislada. En una arista que comparten dos caras con temperaturas distintas vale la
-        última que se definió.
+        In thermal loads, each value is a number, a table [(time, value), ...] or a function of
+        time (not of temperature). A face without thermal loads is insulated. On an edge shared by
+        two faces with different temperatures, the last one defined applies.
         """
         self._ids(region, 0, 1, 2)
         self._termicas.append(("temperature", region, Serie("temperature", T)))
 
     def convection(self, faces, h, T_ambient, varies_with="time"):
-        """Convección con coeficiente `h` y un fluido a `T_ambiente`.
+        """Convection with film coefficient `h` and a fluid at `T_ambient`.
 
-        `h` es un número, una tabla o una función. `segun` dice de qué depende: "tiempo", o la
-        temperatura de la "superficie", la de la "pelicula" (media entre superficie y fluido) o la
-        "diferencia" entre ambas, como en la convección natural.
+        `h` is a number, a table or a function. `varies_with` says what it depends on: "time", or
+        the temperature of the "surface", of the "film" (mean of surface and fluid) or the
+        "difference" between both, as in natural convection.
         """
         self._ids(faces, 2)
         h = Serie("h", h, min_size=0.0) if varies_with == "time" else Pelicula(h, varies_with)
         self._termicas.append(("convection", faces, h, Serie("ambient temperature", T_ambient)))
 
     def heat_flux(self, faces, q):
-        """Calor por unidad de área; positivo entra al sólido."""
+        """Heat per unit area; positive enters the solid."""
         self._ids(faces, 2)
         self._termicas.append(("heat_flux", faces, Serie("heat flux", q)))
 
     def heat_flow(self, faces, Q):
-        """Calor total por unidad de tiempo repartido en las caras; positivo entra."""
+        """Total heat per unit time distributed over the faces; positive enters."""
         self._ids(faces, 2)
         self._termicas.append(("heat_flow", faces, Serie("heat flow", Q)))
 
     def heat_generation(self, body, q):
-        """Calor generado por unidad de volumen dentro de un cuerpo."""
+        """Heat generated per unit volume inside a body."""
         (c,) = self._lista([body])
         self._termicas.append(("heat_generation", c, Serie("heat generation", q)))
 
     def clear_thermal_loads(self):
-        """Borra las cargas térmicas y la temperatura aplicada, para definir otro caso."""
+        """Deletes the thermal loads and the applied temperature, to define another case."""
         self._termicas, self._temperatura = [], None
 
     def _problema_termico(self):
@@ -1291,7 +1294,7 @@ class SolidModel:
         return pr
 
     def solve_thermal(self):
-        """Temperaturas en régimen permanente."""
+        """Steady-state temperatures."""
         return self._con_modelo(termico.permanente(self._problema_termico()))
 
     def _con_modelo(self, r):
@@ -1299,13 +1302,13 @@ class SolidModel:
         return r
 
     def solve_transient(self, duration, steps, initial=20.0, method="euler", save_every=1):
-        """Temperaturas a lo largo del tiempo, en `pasos` iguales.
+        """Temperatures over time, in equal `steps`.
 
-        inicial: temperatura de partida, un número o un resultado térmico anterior.
-        metodo: "euler" o "crank-nicolson" (más preciso, pero oscila si la temperatura
-        cambia de golpe). Tras un cambio brusco, un paso muy corto para el tamaño de los
-        elementos da temperaturas fuera del rango posible; el resultado lo avisa.
-        guardar: conserva uno de cada tantos pasos.
+        initial: starting temperature, a number or a previous thermal result.
+        method: "euler" or "crank-nicolson" (more accurate, but it oscillates if the temperature
+        changes suddenly). After a sudden change, a step too short for the element size gives
+        temperatures outside the possible range; the result warns about it.
+        save_every: keeps one of every so many steps.
         """
         _positivo("duration", duration)
         steps, save_every = self._cuenta(steps), self._cuenta(save_every)
@@ -1323,27 +1326,25 @@ class SolidModel:
         m = self._malla
         return T.copy() if r.mesh is m else termico.llevar(r.mesh, T, m)
 
-    def apply_temperature(self, source, stress_free=20.0, time=None, nodes=None, scale=1.0):
-        """Usa temperaturas en el análisis estructural: dilatación y propiedades.
+    def apply_temperature(self, source, stress_free=20.0, time=None):
+        """Uses temperatures in the structural analysis: thermal expansion and properties.
 
-        fuente: un resultado térmico, de este modelo o de otro con la misma geometría y
-        cualquier malla (se toma por posición: si mueves el cuerpo, calcúlalo de nuevo);
-        un número; o una función T(x, y, z). `sin_esfuerzos` es la
-        temperatura a la que el sólido no está dilatado. `tiempo` elige el instante de un
-        resultado transitorio; sin él se usa el último. Reemplaza la temperatura anterior.
+        source: a thermal result, of this model or another with the same geometry and any mesh
+        (it is taken by position: if you move the body, compute it again); a Myon-X results file
+        (.myx); a number; or a function T(x, y, z). `stress_free` is the temperature at which the
+        solid has no thermal strain. `time` chooses the time point of a transient result; without
+        it, the last one. It replaces the previous temperature.
         """
         if not math.isfinite(stress_free):
             raise ModelError("stress_free must be a finite number")
-        if externas.es_ruta(source):
-            source = externas.leer(source, nodes, scale)
-        elif nodes is not None or scale != 1:
-            raise ModelError("nodes and scale are only used with a results file")
+        if isinstance(source, (str, Path)):
+            source = leer_termico(localizar(source))
         es_resultado = isinstance(source, termico.ThermalResults)
         if es_resultado:
             source = (source, source.temperature(time))
         elif time is not None:
             raise ModelError("time is only used with a thermal result")
-        elif not isinstance(source, externas.Nube) and not callable(source) and not (np.isscalar(source) and math.isfinite(source)):
+        elif not callable(source) and not (np.isscalar(source) and math.isfinite(source)):
             raise ModelError("the temperature must be a thermal result, a number or a function")
         self._temperatura = (source, float(stress_free))
 
@@ -1360,13 +1361,6 @@ class SolidModel:
             informar(
                 f"Temperatures mapped from the thermal mesh ({len(origen)} nodes, {origen.min():.5g} to "
                 f"{origen.max():.5g}) to the structural mesh ({len(T)} nodes, {T.min():.5g} to {T.max():.5g})"
-            )
-            return T, T0
-        if isinstance(source, externas.Nube):
-            T = source.interpolar(x)
-            informar(
-                f"Temperatures mapped from {source.origen} ({len(source.T)} points, {source.T.min():.5g} to "
-                f"{source.T.max():.5g}) to the structural mesh ({len(T)} nodes, {T.min():.5g} to {T.max():.5g})"
             )
             return T, T0
         if callable(source):
@@ -1450,10 +1444,10 @@ class SolidModel:
         return solidos.integrar_caras(m, faces, lambda x, n: np.cross(w, x - c))[0]
 
     def solve(self, formulation="enhanced", method="auto"):
-        """Malla si hace falta, resuelve y devuelve los `ResultadosGeometria`.
+        """Meshes if needed, solves and returns the `GeometryResults`.
 
-        formulacion: para hexaedros lineales, "mejorada" (sin bloqueo por cortante),
-        "bbar" (materiales casi incompresibles) o "completa".
+        formulation: for linear hexahedra, "enhanced" (no shear locking), "bbar" (nearly
+        incompressible materials) or "full".
         """
         self._activar()
         mesh = self.mesh
@@ -1470,14 +1464,14 @@ class SolidModel:
 
 
 class GeometryResults(solidos.SolidResults):
-    """Resultados que además se pueden pedir por cara, arista, punto o cuerpo."""
+    """Results that can also be requested by face, edge, point or body."""
 
     def __init__(self, model, r):
         self.__dict__.update(r.__dict__)
         self._modelo = model
 
     def nodes(self, region):
-        """Índices de los nodos de una selección o un cuerpo."""
+        """Indices of the nodes of a selection or a body."""
         if self._modelo._malla is not self.mesh:
             raise ModelError("the model changed after solving; call solve() again")
         if isinstance(region, Body):
@@ -1485,15 +1479,15 @@ class GeometryResults(solidos.SolidResults):
         return self._modelo._nodos(region)
 
     def reaction(self, region):
-        """Fuerza total [fx fy fz] que los apoyos ejercen en la zona.
+        """Total force [fx fy fz] that the supports exert on the region.
 
-        Dos zonas que comparten una arista cuentan las dos los nodos de esa arista. Para
-        sumarlas sin repetir, pide la reacción de `zona1 + zona2`.
+        Two regions that share an edge both count the nodes of that edge. To add them without
+        repetition, ask for the reaction of `region1 + region2`.
         """
         return self.reactions[self.nodes(region)].sum(0)
 
     def values(self, region, name):
-        """(puntos, valores) de un resultado en los nodos de la zona."""
+        """(points, values) of a result at the nodes of the region."""
         n = self.nodes(region)
         c = self.field(name, region.ids if isinstance(region, Body) else None)
         return self.mesh.nodes[n], c[n]

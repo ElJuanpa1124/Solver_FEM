@@ -20,7 +20,7 @@ def correr(tmp_path, codigo, modo="solve"):
     return escena
 
 
-@pytest.mark.parametrize("nombre", ["mensula_solida", "bloque_partido", "disco_de_freno"])
+@pytest.mark.parametrize("nombre", ["solid_bracket", "split_block", "brake_disk"])
 def test_cada_expresion_elige_solo_esa_entidad(tmp_path, nombre):
     codigo = (EJEMPLOS / f"{nombre}.py").read_text(encoding="utf-8")
     modelos = []
@@ -76,7 +76,7 @@ def test_error_con_su_linea(tmp_path, malo, texto):
 
 
 def test_barras(tmp_path):
-    e = correr(tmp_path, (EJEMPLOS / "portico_3d.py").read_text(encoding="utf-8"))
+    e = correr(tmp_path, (EJEMPLOS / "space_frame.py").read_text(encoding="utf-8"))
     r = e["resultados"][0]
     assert r["clase"] == "barras" and len(r["points"]) == 21 * len(e["modelos"][0]["elements"])
     assert np.isfinite(r["u"]).all()
@@ -317,7 +317,9 @@ def test_archivos_que_lee_el_script(tmp_path):
     (tmp_path / "k.csv").write_text(plantilla("conductivity").replace("47", "4700"))
     otro = correr_apartado(tmp_path, codigo, "solve", "structural")
     assert abs(otro["resultados"][0]["campos"]["T"] - e["resultados"][0]["campos"]["T"]).max() > 1
-    (tmp_path / "t.txt").write_text("x y z T\n" + "".join(f"{x} {y} {z} {x * 10}\n" for x in range(5) for y in (0, 1) for z in (0, 1)))
-    codigo = BASE + "m.mesh_settings(0.5), m.support(m.faces(x='min'))\nm.apply_temperature('t.txt', 20)\nr = m.solve()\n"
-    T = correr_apartado(tmp_path, codigo, "temperaturas", "structural")["resultados"][0]
-    assert T["interpolada"] and T["campos"]["T"] == pytest.approx(10 * T["mesh"]["points"][:, 0], abs=1e-6)
+    codigo = BASE + "m.mesh_settings(0.5), m.support(m.faces(x='min'))\nm.apply_temperature('thermal_t.myx', 20)\nr = m.solve()\n"
+    termico = BASE + CARGAS + "m.mesh_settings(0.8)\nt = m.solve_thermal()\n"
+    (tmp_path / "otro.py").write_text(termico)
+    assert ejecutar(tmp_path / "otro.py", tmp_path / "e", "solve", None, "", None, tmp_path)
+    (T,) = correr_apartado(tmp_path, codigo, "temperaturas", "structural")["resultados"]
+    assert T["interpolada"] and T["campos"]["T"] == pytest.approx(100 - 20 * T["mesh"]["points"][:, 0], abs=0.3)

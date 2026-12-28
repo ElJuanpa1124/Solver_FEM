@@ -210,7 +210,7 @@ def kattan_9_1():
         *_filas("|giro1|", abs(u[3:5]), [0.0010, 0.0010], 5e-5),
         *_filas("Rz", [r.reaction(n)[2] for n in (2, 3, 4)], [10.7937, -1.5874, 10.7937], 5e-5),
         *_filas("|torsion|", [abs(v[3]) for v in f], [1.0189, 0, 1.0189], 5e-5),
-        *_filas("|M| en 1", [abs(v[4]) for v in f], [11.3984, 14.6788, 11.3984], 5e-5),
+        *_filas("|M| at 1", [abs(v[4]) for v in f], [11.3984, 14.6788, 11.3984], 5e-5),
         *_filas("|M| at support", [abs(v[10]) for v in f], [31.7764, 5.6992, 31.7764], 5e-5),
     ]
 

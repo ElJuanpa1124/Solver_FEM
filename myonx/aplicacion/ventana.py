@@ -13,10 +13,11 @@ import traceback
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QElapsedTimer, QEventLoop, QProcess, QProcessEnvironment, QSettings, QStandardPaths, Qt, QTime, QTimer
+from PySide6.QtCore import QElapsedTimer, QEventLoop, QProcess, QProcessEnvironment, QSettings, QStandardPaths, Qt, QTime, QTimer, QUrl
 from PySide6.QtGui import (
     QAction,
     QColor,
+    QDesktopServices,
     QIcon,
     QKeySequence,
     QOffscreenSurface,
@@ -31,11 +32,8 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
-    QDialog,
-    QDialogButtonBox,
     QDockWidget,
     QFileDialog,
-    QFormLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -43,9 +41,11 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
+    QProxyStyle,
     QPushButton,
     QSlider,
     QSplashScreen,
+    QStyle,
     QTabBar,
     QTableWidget,
     QTableWidgetItem,
@@ -58,7 +58,9 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from ..conversion import convertir
 from ..errores import ModelError
+from ..salida import carpeta_de
 from . import catalogo, guion
 from .editor import Editor
 from .formulario import Comandos
@@ -81,7 +83,13 @@ COLORES = (
     (re.compile(r"^◆"), "#a05a00"),
     (re.compile(r"^Info\s*:"), "#7a8490"),
 )
+AYUDA_APARTADOS = {
+    "geometria": "Create and modify the bodies and define their materials, shared by both analyses",
+    "thermal": "Thermal analysis: its mesh, thermal loads and temperatures",
+    "structural": "Structural analysis: its mesh, supports, loads, mapped temperatures and stresses",
+}
 DE_MALLA = ("Mesh", "Mesh method")  # grupos de comandos que cambian cómo se malla
+MATERIALES = "Materials"
 UNO = {3: "Body", 2: "Face", 1: "Edge", 0: "Point"}
 
 
@@ -122,6 +130,20 @@ def ejemplos():
     return sorted((_recursos() / "ejemplos").glob("*.py"))
 
 
+def _primer_renglon(ruta):
+    """La descripción de un ejemplo: el primer renglón de su texto inicial."""
+    return ruta.read_text(encoding="utf-8").lstrip("\"'").split("\n")[0].strip("\"' ")
+
+
+class Estilo(QProxyStyle):
+    """El estilo del sistema, con las descripciones a medio segundo de dejar el cursor quieto."""
+
+    def styleHint(self, hint, option=None, widget=None, returnData=None):
+        if hint == QStyle.SH_ToolTip_WakeUpDelay:
+            return 500
+        return super().styleHint(hint, option, widget, returnData)
+
+
 def _nombre(cuerpo):
     return cuerpo["variable"] or cuerpo["name"]
 
@@ -155,6 +177,7 @@ class Ventana(QMainWindow):
         self._armar_acciones()
 
         self.comandos.agregar.connect(self._agregar)
+        self.comandos.carpeta, self.comandos.relativa = self._carpeta, self._relativa
         self.comandos.pide_seleccion.connect(self._pide_seleccion)
         self.vista.elegido.connect(self._selecciono)
         self.vista.sonda.connect(self.estado.setText)
@@ -209,25 +232,34 @@ class Ventana(QMainWindow):
         self.que.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.campo = QComboBox()
         self.campo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.que.setToolTip("Geometry, mesh or result shown in the 3D view")
+        self.campo.setToolTip("Quantity shown with the color scale")
         self.deformar = QCheckBox("Deformed shape")
+        self.deformar.setToolTip("Draw the model displaced according to the solution")
         self.deformar.setChecked(True)
         self.escala = QLineEdit()
         self.escala.setMaximumWidth(80)
         self.escala.setPlaceholderText("auto")
         self.escala.setToolTip("Displacement magnification factor. Leave it empty for an automatic value")
         self.bordes = QCheckBox("Mesh")
+        self.bordes.setToolTip("Draw the element edges over the result")
         self.corte = QComboBox()
+        self.corte.setToolTip("Cut the model with a plane normal to an axis to see the interior")
         self.corte.addItems(["No section", "Section x", "Section y", "Section z"])
         self.posicion = QSlider(Qt.Horizontal, minimum=0, maximum=100, value=50, maximumWidth=140)
         self.instante = QSlider(Qt.Horizontal, minimum=0, maximumWidth=200)
+        self.posicion.setToolTip("Position of the section plane")
+        self.instante.setToolTip("Time point of the transient result")
         self.tiempo = QLabel()
         self.rango_fijo = QCheckBox("Fixed color range over time")
+        self.rango_fijo.setToolTip("Use the same color range at every time point, to compare them")
         self.seleccionar = QComboBox()
         self.seleccionar.addItems(["Bodies", "Faces", "Edges", "Points"])
         self.seleccionar.setCurrentText("Faces")
         self.seleccionar.setToolTip("Type of entity picked by a click in the view")
         self.seleccionar.currentTextChanged.connect(self._modo_seleccion)
         self.limpiar = QPushButton("Clear selection")
+        self.limpiar.setToolTip("Deselect everything in the 3D view")
         self.limpiar.clicked.connect(lambda: (self.vista.elegir([]), self._selecciono()))
         self._de_geometria = [QLabel("Select"), self.seleccionar, self.limpiar]
         self._de_resultado = [self.campo, self.bordes, self.corte, self.posicion]
@@ -275,6 +307,12 @@ class Ventana(QMainWindow):
         lado.addTab(self.comandos, "Commands")
         lado.addTab(self.panel_modelo, "Model")
         lado.addTab(self.tabla, "Parameters")
+        for i, ayuda in enumerate((
+            "Commands of the current tab; each one writes a line in the script",
+            "Bodies, materials, loads and mesh of the model",
+            "Numeric variables at the top of the script: change a value to update the model",
+        )):  # fmt: skip
+            lado.setTabToolTip(i, ayuda)
         consola = QWidget()
         c = QHBoxLayout(consola)
         c.setContentsMargins(0, 0, 0, 0)
@@ -301,53 +339,71 @@ class Ventana(QMainWindow):
         self.statusBar().addWidget(self.estado, 1)
 
     def _armar_acciones(self):
-        def accion(menu, texto, atajo, f, barra=False):
+        def accion(menu, texto, atajo, f, ayuda, barra=False):
             a = QAction(texto, self)
             if atajo:
                 a.setShortcut(QKeySequence(atajo))
+            a.setToolTip(ayuda + (f" ({atajo})" if atajo else ""))
             a.triggered.connect(lambda *_: f())
             menu.addAction(a)
             if barra:
                 self.herramientas.addAction(a)
             return a
 
+        def menu(titulo, dentro=None):
+            m = dentro.addMenu(titulo) if dentro else self.menuBar().addMenu(titulo)
+            m.setToolTipsVisible(True)
+            return m
+
         self.herramientas = self.addToolBar("Main")
         self.herramientas.setObjectName("Main")
         self.herramientas.setMovable(False)
-        m = self.menuBar().addMenu("&File")
-        accion(m, "New solid model", "Ctrl+N", lambda: self._si_guardado(lambda: self.nuevo("solido")))
-        accion(m, "New frame model", None, lambda: self._si_guardado(lambda: self.nuevo("barras")))
-        accion(m, "Open...", "Ctrl+O", lambda: self._si_guardado(self._abrir), True)
-        e = m.addMenu("Examples")
+        m = menu("&File")
+        accion(m, "New solid model", "Ctrl+N", lambda: self._si_guardado(lambda: self.nuevo("solido")),
+               "Start an empty model of 3D solids")  # fmt: skip
+        accion(m, "New frame model", None, lambda: self._si_guardado(lambda: self.nuevo("barras")),
+               "Start an empty structure of beams and truss members")  # fmt: skip
+        accion(m, "Open...", "Ctrl+O", lambda: self._si_guardado(self._abrir), "Open the script of a model", True)
+        e = menu("Examples", m)
         for ruta in ejemplos():
             accion(e, ruta.stem.replace("_", " ").capitalize(), None,
-                   lambda ruta=ruta: self._si_guardado(lambda: self.abrir(ruta, ejemplo=True)))  # fmt: skip
-        accion(m, "Save", "Ctrl+S", self.guardar, True)
-        accion(m, "Save as...", "Ctrl+Shift+S", lambda: self.guardar(True))
+                   lambda ruta=ruta: self._si_guardado(lambda: self.abrir(ruta, ejemplo=True)),
+                   _primer_renglon(ruta))  # fmt: skip
+        accion(m, "Save", "Ctrl+S", self.guardar, "Save the script of the model", True)
+        accion(m, "Save as...", "Ctrl+Shift+S", lambda: self.guardar(True), "Save the script under another name")
         m.addSeparator()
-        accion(m, "Save image...", None, self._imagen)
+        accion(m, "Save image...", None, self._imagen, "Save the 3D view as a PNG image")
         m.addSeparator()
-        accion(m, "Exit", None, self.close)
+        accion(m, "Exit", None, self.close, "Close the program")
         self.herramientas.addSeparator()
-        m = self.menuBar().addMenu("&Solve")
-        accion(m, "Geometry", "F5", lambda: self.ejecutar("geometria"), True)
-        self.mallar = accion(m, "Mesh", "F6", lambda: self.ejecutar("mesh", self._que_analisis()), True)
-        self.resolver = accion(m, "Solve", "F7", lambda: self.ejecutar("solve", self._que_analisis()), True)
-        self.pasar = accion(m, "Map temperatures to the structural mesh", "F8", self.pasar_temperaturas)
-        self.pasar.setToolTip("Interpolate the thermal result onto the structural mesh (F8)")
-        accion(m, "Solve the whole script", "Shift+F7", lambda: self.ejecutar("solve"))
-        self.detener = accion(m, "Stop", "Esc", self.parar, True)
+        m = menu("&Solve")
+        accion(m, "Geometry", "F5", lambda: self.ejecutar("geometria"), "Run the script and redraw only the geometry", True)
+        self.mallar = accion(m, "Mesh", "F6", lambda: self.ejecutar("mesh", self._que_analisis()), "Generate the mesh", True)
+        self.resolver = accion(m, "Solve", "F7", lambda: self.ejecutar("solve", self._que_analisis()), "Solve", True)
+        self.pasar = accion(m, "Map temperatures", "F8", self.pasar_temperaturas,
+                            "Open the Temperature mapping section, which interpolates temperatures onto the structural mesh")  # fmt: skip
+        accion(m, "Solve the whole script", "Shift+F7", lambda: self.ejecutar("solve"),
+               "Run every analysis of the script, thermal and structural")  # fmt: skip
+        self.detener = accion(m, "Stop", "Esc", self.parar, "Stop the calculation in progress", True)
         self.detener.setEnabled(False)
+        m.addSeparator()
+        accion(m, "Open results folder", None, self._abrir_resultados,
+               "Open the folder with the console output and the result files of this script")  # fmt: skip
         self.herramientas.addSeparator()
-        m = self.menuBar().addMenu("&View")
-        accion(m, "Fit view", "F", self._ver_todo, True).setShortcutContext(Qt.WidgetShortcut)
-        for nombre, f in (("Isometric", "view_isometric"), ("Front (xz)", "view_xz"), ("Side (yz)", "view_yz"),
-                          ("Top (xy)", "view_xy")):  # fmt: skip
-            accion(m, nombre, None, lambda f=f: (getattr(self.vista, f)(), self.vista.render()), nombre == "Isometric")
+        m = menu("&View")
+        accion(m, "Fit view", "F", self._ver_todo, "Zoom to show the whole model", True).setShortcutContext(Qt.WidgetShortcut)
+        for nombre, f, desde in (
+            ("Isometric", "view_isometric", "the direction (1, 1, 1)"), ("Front (xz)", "view_xz", "the y axis"),
+            ("Side (yz)", "view_yz", "the x axis"), ("Top (xy)", "view_xy", "the z axis"),
+        ):  # fmt: skip
+            accion(m, nombre, None, lambda f=f: (getattr(self.vista, f)(), self.vista.render()),
+                   f"View the model from {desde}", nombre == "Isometric")  # fmt: skip
         m.addSeparator()
         for d in self.findChildren(QDockWidget):
-            m.addAction(d.toggleViewAction())
-        accion(m, "Clear messages", None, self.mensajes.clear)
+            a = d.toggleViewAction()
+            a.setToolTip(f"Show or hide the {d.windowTitle()} panel")
+            m.addAction(a)
+        accion(m, "Clear messages", None, self.mensajes.clear, "Delete the previous messages")
         self.addToolBarBreak()
         self.barra_apartados = self.addToolBar("Workspaces")
         self.barra_apartados.setObjectName("Workspaces")
@@ -358,19 +414,14 @@ class Ventana(QMainWindow):
             "QTabBar::tab:selected { color: white; background: #2f6fb5; border-radius: 3px; }"
         )
         for k, nombre in APARTADOS.items():
-            self.pestanas.setTabData(self.pestanas.addTab(nombre), k)
+            i = self.pestanas.addTab(nombre)
+            self.pestanas.setTabData(i, k)
+            self.pestanas.setTabToolTip(i, AYUDA_APARTADOS[k])
         self.pestanas.currentChanged.connect(lambda i: self.poner_apartado(self.pestanas.tabData(i)))
         self.barra_apartados.addWidget(self.pestanas)
-        self.barra_apartados.addSeparator()
-        self.barra_apartados.addAction(self.pasar)
-        self.barra_apartados.widgetForAction(self.pasar).setStyleSheet(
-            "QToolButton { padding: 5px 12px; margin-left: 8px; border: 1px solid #b3541e; border-radius: 3px;"
-            " color: #b3541e; } QToolButton:hover { background: #fbeee6; }"
-            "QToolButton:disabled { color: #9aa5b1; border-color: #c5ccd4; }"
-        )
-        m = self.menuBar().addMenu("&Help")
-        accion(m, "User guide", "F1", self._guia)
-        accion(m, "About", None, self._acerca)
+        m = menu("&Help")
+        accion(m, "User guide", "F1", self._guia, "Open the user guide")
+        accion(m, "About", None, self._acerca, "Version and libraries of the program")
 
     def fallo(self, *e):
         """Un error del propio programa: se muestra sin cerrar la ventana."""
@@ -429,7 +480,15 @@ class Ventana(QMainWindow):
         if not ejemplo:
             QSettings().setValue("folder", str(ruta.parent))
         # Un ejemplo se abre como modelo nuevo, para no cambiar el original.
-        self._cargar(codigo, None if ejemplo else ruta, salto)
+        nuevo = convertir(codigo)
+        self._cargar(nuevo, None if ejemplo else ruta, salto)
+        if nuevo != codigo:
+            self._en_disco = codigo
+            self.editor.document().setModified(True)
+            self._renglon(
+                "◆ This script used the Spanish commands of version 0.5; they were converted to English. The file does not "
+                "change until you save it"
+            )
 
     def _pedir_ruta(self, titulo, inicio, filtro, sufijo):
         """Pide dónde guardar. Pregunta antes de reemplazar también si se agrega la extensión."""
@@ -450,6 +509,13 @@ class Ventana(QMainWindow):
         ultima = QSettings().value("folder", "")
         documentos = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
         return next((Path(c) for c in (ultima, documentos) if c and Path(c).is_dir()), Path.home())
+
+    def _relativa(self, ruta):
+        """Cómo se escribe un archivo en el script: respecto a su carpeta si está dentro de ella."""
+        ruta = Path(ruta)
+        if self.archivo and ruta.resolve().is_relative_to(self.archivo.resolve().parent):
+            return ruta.resolve().relative_to(self.archivo.resolve().parent).as_posix()
+        return ruta.as_posix()
 
     def guardar(self, otro=False):
         ruta, codigo = self.archivo, self.editor.codigo()
@@ -563,6 +629,9 @@ class Ventana(QMainWindow):
         try:
             if lugar == "acoplar":
                 codigo, linea = guion.poner_temperatura(self.editor.codigo(), orden, self.comandos.modelo)
+            elif lugar == "material":
+                nombre = self.comandos.entradas[0].currentText().strip()
+                codigo, linea = guion.poner_material(self.editor.codigo(), orden, self.comandos.modelo, nombre)
             else:
                 codigo, linea = guion.insertar(self.editor.codigo(), orden, lugar, self.comandos.modelo, ap)
         except ModelError as e:
@@ -578,6 +647,8 @@ class Ventana(QMainWindow):
             )
         if lugar == "final":
             self.ejecutar("solve", self._que_analisis())
+        elif lugar == "acoplar":
+            self.ejecutar("temperaturas", "structural")
         else:
             self.ejecutar("geometria")
 
@@ -591,7 +662,10 @@ class Ventana(QMainWindow):
             variable, tipo = m["variable"], m["kind"]
         else:
             variable, tipo = guion.variable_del_modelo(codigo) or ("m", self.comandos.tipo)
-        self.comandos.actualizar(m or {}, codigo, variable, tipo)
+        termicos = dict.fromkeys(n for n, _ in guion.resultados_termicos(codigo))
+        # También los que el script guarda en una lista o recibe de una función, si ya se calcularon.
+        termicos.update(dict.fromkeys(r["titulo"] for r in self.hecho["thermal"]["resultados"] if r["con_nombre"]))
+        self.comandos.actualizar(m or {}, codigo, variable, tipo, termicos)
         self._poner_barras()
 
     # ---- ejecución --------------------------------------------------------------------------
@@ -634,9 +708,10 @@ class Ventana(QMainWindow):
         self.estado.setText(f"{ORDEN[self._modo]}: running...")
         self._renglon(f"━━ {ORDEN[self._modo]} · {QTime.currentTime().toString('HH:mm:ss')} ━━")
         guardados = carpeta / "temperaturas"
+        resultados = str(carpeta_de(self.archivo.resolve())) if self.archivo else ""
         p.start(
             programa,
-            [*argumentos, "--trabajador", modo, str(copia), str(salida), str(original), apartado, str(guardados)],
+            [*argumentos, "--trabajador", modo, str(copia), str(salida), str(original), apartado, str(guardados), resultados],
         )
         p.closeWriteChannel()  # un input() del script falla en lugar de esperar para siempre
 
@@ -805,65 +880,21 @@ class Ventana(QMainWindow):
         self.resolver.setToolTip(f"Solve the {nombre} analysis (F7)" if analisis else "Solve the whole script (F7)")
 
     def pasar_temperaturas(self):
-        """Pide qué temperaturas usar, escribe el paso en el script y las interpola en la malla estructural."""
-        codigo, m = self.editor.codigo(), self.comandos.modelo
-        termicos = dict(guion.resultados_termicos(codigo))
-        # También los que el script guarda en una lista o recibe de una función, si ya se calcularon.
-        for r in self.hecho["thermal"]["resultados"]:
-            if r["con_nombre"]:
-                termicos.setdefault(r["titulo"], r["times"] is not None)
-        termicos = list(termicos.items())
-        if not termicos:
-            QMessageBox.information(
-                self, TITULO,
-                "No named thermal result was found in the script. In the Thermal tab, add an analysis from the "
-                "Solve group or, if the script already has one, solve it first.",
-            )  # fmt: skip
-            return
-        antes = guion.temperatura_actual(codigo, m)
-        d = QDialog(self)
-        d.setWindowTitle("Map temperatures to the structural mesh")
-        f = QFormLayout(d)
-        fuente = QComboBox()
-        fuente.addItems([n for n, _ in termicos])
-        fuente.setCurrentText(antes.get("source", termicos[-1][0]))
-        tiempo = QLineEdit(antes.get("time", ""))
-        tiempo.setPlaceholderText("Empty: last time point")
-        sin_esfuerzos = QLineEdit(antes.get("stress_free", "20"))
-        f.addRow("Thermal result", fuente)
-        f.addRow("Time point", tiempo)
-        f.addRow("Stress-free temperature", sin_esfuerzos)
-        fuente.currentTextChanged.connect(lambda n: f.setRowVisible(tiempo, dict(termicos).get(n, False)))
-        f.setRowVisible(tiempo, dict(termicos)[fuente.currentText()])
-        aviso = QLabel()
-        aviso.setStyleSheet("color: #b3261e;")
-        f.addRow(aviso)
-        botones = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        botones.button(QDialogButtonBox.Ok).setText("Interpolate")
-        botones.button(QDialogButtonBox.Cancel).setText("Cancel")
-        f.addRow(botones)
-        botones.rejected.connect(d.reject)
-        comando = next(k for k in catalogo.SOLIDO if k.metodo == "apply_temperature")
+        """Abre la sección que interpola temperaturas, en la pestaña Estructural."""
+        self.poner_apartado("structural")
+        self.lado.setCurrentWidget(self.comandos)
+        actual = guion.temperatura_actual(self.editor.codigo(), self.comandos.modelo).get("source", "")
+        propios = [k for k in catalogo.SOLIDO if k.grupo == catalogo.ACOPLAR]
+        self.comandos.mostrar(propios[1 if actual[:1] in ("'", '"') else 0])
 
-        def aceptar():
-            t = tiempo.text() if dict(termicos)[fuente.currentText()] else ""
-            try:
-                orden = catalogo.escribir(comando, [fuente.currentText(), sin_esfuerzos.text(), t], m)
-                nuevo, linea = guion.poner_temperatura(self.editor.codigo(), orden, m)
-            except ModelError as e:
-                aviso.setText(str(e))
-                return
-            if nuevo != self.editor.codigo():
-                self.editor.poner(nuevo, linea)
-            d.accept()
-            self.poner_apartado("structural")
-            self.ejecutar("temperaturas", "structural")
-
-        botones.accepted.connect(aceptar)
-        d.setAttribute(Qt.WA_DeleteOnClose)
-        self.dialogo = d
-        d.campos = {"source": fuente, "time": tiempo, "stress_free": sin_esfuerzos, "aceptar": aceptar}
-        d.open()
+    def _abrir_resultados(self):
+        carpeta = carpeta_de(self.archivo) if self.archivo else None
+        if carpeta and carpeta.is_dir():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(carpeta)))
+        elif self.archivo:
+            self.estado.setText("There are no result files yet: solve the model first")
+        else:
+            self.estado.setText("Save the script to get result files; they are written next to it when you solve")
 
     def _llenar_que(self, modo, elegir=None):
         """Pone en la lista lo que se puede ver en esta pestaña y muestra lo que corresponde al modo."""
@@ -909,7 +940,7 @@ class Ventana(QMainWindow):
                  [(3, k)])
                 for k, c in enumerate(m["bodies"])
             ])  # fmt: skip
-            rama("Materials", [
+            rama(MATERIALES, [
                 (n, [(3, k) for k, c in enumerate(m["bodies"]) if n in c["material"].split(", ")])
                 for n in m["materials"]
             ])  # fmt: skip
@@ -926,7 +957,7 @@ class Ventana(QMainWindow):
                 ])  # fmt: skip
         else:
             rama("Structure", [(f"{len(m['points'])} nodes", None), (f"{len(m['elements'])} elements", None)])
-            rama("Materials", [(n, None) for n in m["materials"]])
+            rama(MATERIALES, [(n, None) for n in m["materials"]])
             rama("Sections", [(n, None) for n in m["sections"]])
         self._filtrar()
 
@@ -1100,6 +1131,12 @@ class Ventana(QMainWindow):
             self._abrir_menu(ks, donde)
 
     def _menu_del_arbol(self, punto):
+        i = self.arbol.itemAt(punto)
+        if i and i.parent() and i.parent().text(0) == MATERIALES and self.comandos.tipo == "solido":
+            menu = self.menu = QMenu(self)
+            menu.addAction("Edit material...", lambda: self._editar_material(i.text(0)))
+            menu.popup(self.arbol.viewport().mapToGlobal(punto))
+            return
         ks = [k for i in self.arbol.selectedItems() for d, k in i.data(0, Qt.UserRole) or () if d == 3]
         if ks:
             self._abrir_menu(list(dict.fromkeys(ks)), self.arbol.viewport().mapToGlobal(punto))
@@ -1135,6 +1172,14 @@ class Ventana(QMainWindow):
         self.vista.senalar(ks)
         menu.aboutToHide.connect(lambda: self.vista.senalar([]))
         menu.popup(donde)
+
+    def _editar_material(self, nombre):
+        """Abre el formulario de materiales con las propiedades de uno."""
+        self.poner_apartado("geometria")
+        self.lado.setCurrentWidget(self.comandos)
+        self.comandos.mostrar(next(k for k in catalogo.SOLIDO if k.metodo == "material"))
+        self.comandos.entradas[0].setCurrentText(nombre)
+        self.comandos.cargar_material(nombre)
 
     def _escrito(self, cuerpo):
         """Cómo se escribe un cuerpo en el script, aunque no tenga variable propia."""
@@ -1248,10 +1293,10 @@ class Ventana(QMainWindow):
         if nombre:
             datos = [f"{nombre} {m['dimensions'].get(x, 0):.5g}"]
         else:
-            datos = ["en " + ", ".join(f"{v:.5g}" for v in m["vertices"][i])]
+            datos = ["at " + ", ".join(f"{v:.5g}" for v in m["vertices"][i])]
         if dim == 2:
             de = [self._nombre_cuerpo(k) for k in self.vista.cuerpos_de(i)]
-            datos.append(("between " if len(de) > 1 else "de ") + " y ".join(de))
+            datos.append(("between " if len(de) > 1 else "of ") + " and ".join(de))
         return f"{UNO[dim]} {m['expresiones'].get(x, i)} ({', '.join(datos)})"
 
 
@@ -1317,11 +1362,14 @@ def main(argv=None):
 
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MyonX")
     app = QApplication.instance() or QApplication(argv[:1])
+    app.setStyle(Estilo())
     app.setWindowIcon(QIcon(str(_recursos() / "recursos" / "logo.ico")))
     if not _opengl_sirve():
         # Sin esto, VTK cierra el programa de golpe. El OpenGL por software de Qt tampoco alcanza.
         texto = (
-            "The 3D view needs OpenGL 3.2 or later, and this computer does not provide it. Install the graphics card driver from the manufacturer's website. If you use a remote desktop, run the program on the computer itself.\n\nMeanwhile you can solve models from a console with myonx.exe, located in the program folder."
+            "The 3D view needs OpenGL 3.2 or later, and this computer does not provide it. Install the graphics card driver "
+            "from the manufacturer's website. If you use a remote desktop, run the program on the computer itself.\n\n"
+            "Meanwhile you can solve models from a console with myonx.exe, located in the program folder."
         )
         if argv[1:2] == ["--probar"]:
             Path(argv[3]).with_suffix(".txt").write_text(texto, encoding="utf-8")

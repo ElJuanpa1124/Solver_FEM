@@ -11,7 +11,7 @@ from . import elements as el
 
 
 class FrameResults:
-    """Desplazamientos, reacciones y fuerzas internas de un modelo resuelto."""
+    """Displacements, reactions and internal forces of a solved model."""
 
     def __init__(self, model, u, reactions, f_nodal):
         self.model = model
@@ -26,24 +26,24 @@ class FrameResults:
             self._locales[n] = (el.recuperar(k, p, e.libres, d), f)
 
     def displacement(self, node):
-        """[ux uy uz rx ry rz] globales."""
+        """Global [ux uy uz rx ry rz]."""
         return self._u[self.model._nodo(node) - 1].copy()
 
     def reaction(self, node):
-        """[fx fy fz mx my mz] globales que el apoyo ejerce sobre la estructura."""
+        """Global [fx fy fz mx my mz] that the support exerts on the structure."""
         return self._r[self.model._nodo(node) - 1].copy()
 
     def forces(self, element):
-        """Fuerzas en los extremos i y j, en ejes locales, que actúan sobre el elemento (12)."""
+        """Forces at ends i and j, in local axes, acting on the element (12)."""
         return self._locales[element][1].copy()
 
     def axial(self, element):
-        """Fuerza axial media; positiva en tensión."""
+        """Mean axial force; positive in tension."""
         f = self.forces(element)
         return float((f[6] - f[0]) / 2)
 
     def stress(self, element, points=101):
-        """Barra: el N/A de mayor magnitud, con signo. Viga: (mínimo, máximo) por axial y flexión."""
+        """Truss: the N/A of largest magnitude, with sign. Beam: (minimum, maximum) from axial force and bending."""
         e = self.model.elements[element]
         s = e.section
         if e.kind == "truss":
@@ -62,11 +62,10 @@ class FrameResults:
         return float((d["N"] / s.A - flexion).min()), float((d["N"] / s.A + flexion).max())
 
     def diagram(self, element, points=21):
-        """Fuerzas internas y deformada a lo largo del elemento.
+        """Internal forces and deformed shape along the element.
 
-        N es positiva en tensión. Mz y My son positivos cuando la viga se curva
-        hacia +y y +z locales. Vy y Vz son sus derivadas. u, v, w son los
-        desplazamientos en ejes locales.
+        N is positive in tension. Mz and My are positive when the beam bends toward the local +y
+        and +z. Vy and Vz are their derivatives. u, v, w are the displacements in local axes.
         """
         e = self.model.elements[element]
         m, s, L = e.material, e.section, e.L
@@ -102,7 +101,7 @@ class FrameResults:
         return r
 
     def equilibrium(self, center=(0.0, 0.0, 0.0)):
-        """Suma de cargas y reacciones [F, M respecto a `centro`]. Debe ser casi cero."""
+        """Sum of loads and reactions [F, M about `center`]. It must be almost zero."""
         total = np.zeros(6)
         center = np.asarray(center, float)
 
@@ -121,7 +120,7 @@ class FrameResults:
         return total
 
     def summary(self):
-        """Tablas de texto con los resultados principales."""
+        """Text tables with the main results."""
 
         def tabla(titulo, columnas, filas):
             lineas = [titulo, "  " + "no.".rjust(5) + "".join(c.rjust(13) for c in columnas)]
@@ -151,7 +150,7 @@ class FrameResults:
         )
 
     def save_csv(self, folder):
-        """Escribe desplazamientos.csv, reacciones.csv y fuerzas.csv en `carpeta`."""
+        """Writes displacements.csv, reactions.csv and forces.csv in `folder`."""
         c = Path(folder)
         c.mkdir(parents=True, exist_ok=True)
         ends = [f"{n}_{e}" for e in "ij" for n in ("fx", "fy", "fz", "mx", "my", "mz")]

@@ -1,10 +1,10 @@
-"""Análisis estructural estático lineal: barras y vigas, y sólidos 3D."""
+"""Linear static structural and thermal finite element analysis: frames, trusses and 3D solids."""
 
 from .errores import ModelError, PrecisionError, MechanismError
 from .model import FrameModel
 from .resultados import FrameResults
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 __all__ = [
     "FrameModel",
     "SolidModel",

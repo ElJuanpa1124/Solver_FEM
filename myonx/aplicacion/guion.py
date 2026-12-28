@@ -13,8 +13,14 @@ from ..errores import ModelError
 TERMICOS = ("solve_thermal", "solve_transient")
 CALCULO = ("solve", *TERMICOS, "generate_mesh", "mesh", "quality")
 
-SOLIDO = '"""New model. Use consistent units, for example N, mm and MPa."""\n\nfrom myonx import SolidModel\n\nm = SolidModel()\n'
-BARRAS = '"""New structure. Use consistent units, for example N, m and Pa."""\n\nfrom myonx import FrameModel\n\nm = FrameModel()\n'
+SOLIDO = (
+    '"""New model. Use consistent units, for example N, mm and MPa."""\n\n'
+    "from myonx import SolidModel\n\nm = SolidModel()\n"
+)
+BARRAS = (
+    '"""New structure. Use consistent units, for example N, m and Pa."""\n\n'
+    "from myonx import FrameModel\n\nm = FrameModel()\n"
+)
 
 
 @dataclass
@@ -326,13 +332,55 @@ def _paso_de_temperaturas(arbol, variable):
 
 def poner_temperatura(codigo, orden, variable="m"):
     """Escribe el paso de temperaturas al análisis estructural; reemplaza el que ya hubiera."""
-    s, lineas = _paso_de_temperaturas(_arbol(codigo), variable), codigo.split("\n")
+    s = _paso_de_temperaturas(_arbol(codigo), variable)
     if s is not None:
-        primera, ultima = lineas[s.lineno - 1], lineas[s.end_lineno - 1]
-        resto = ultima.encode()[s.end_col_offset :].decode()
-        lineas[s.lineno - 1 : s.end_lineno] = [primera[: _columna(primera, s.col_offset)] + orden + resto]
-        return "\n".join(lineas), s.lineno
+        return _cambiar_sentencia(codigo, s, orden)
     return insertar(codigo, orden, "acoplar", variable, "structural")
+
+
+ARGUMENTOS_MATERIAL = (
+    "name", "E", "nu", "density", "conductivity", "specific_heat", "expansion", "T_expansion",
+)  # fmt: skip
+
+
+def _definicion_de_material(codigo, variable, nombre):
+    """La última sentencia `m.material("nombre", ...)` del nivel del modelo, o None."""
+    arbol = _arbol(codigo)
+    encontrado = _bloque_de(arbol.body, variable) if arbol else None
+    bloque, desde = encontrado or ([], 0)
+    for s in reversed(bloque[desde:]):
+        c = s.value if isinstance(s, ast.Expr) else None
+        if (
+            isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "material"
+            and isinstance(c.func.value, ast.Name) and c.func.value.id == variable
+            and not any(isinstance(a, ast.Starred) for a in c.args) and all(k.arg for k in c.keywords)
+        ):  # fmt: skip
+            de = dict(zip(ARGUMENTOS_MATERIAL, c.args)) | {k.arg: k.value for k in c.keywords}
+            if isinstance(de.get("name"), ast.Constant) and de["name"].value == nombre:
+                return s, de
+    return None
+
+
+def leer_material(codigo, variable, nombre):
+    """{argumento: texto} de un material del script, o None si no está en una sentencia sencilla."""
+    d = _definicion_de_material(codigo, variable, nombre)
+    return d and {k: " ".join(ast.get_source_segment(codigo, v).split()) for k, v in d[1].items() if k != "name"}
+
+
+def poner_material(codigo, orden, variable, nombre):
+    """Escribe un material; si ya estaba en el script, cambia su definición en el mismo lugar."""
+    d = _definicion_de_material(codigo, variable, nombre)
+    if d is None:
+        return insertar(codigo, orden, "model", variable, "geometria")
+    return _cambiar_sentencia(codigo, d[0], orden)
+
+
+def _cambiar_sentencia(codigo, s, orden):
+    lineas = codigo.split("\n")
+    primera, ultima = lineas[s.lineno - 1], lineas[s.end_lineno - 1]
+    resto = ultima.encode()[s.end_col_offset :].decode()
+    lineas[s.lineno - 1 : s.end_lineno] = [primera[: _columna(primera, s.col_offset)] + orden + resto]
+    return "\n".join(lineas), s.lineno
 
 
 APARTE = ("generate_mesh", "clear_mesh")

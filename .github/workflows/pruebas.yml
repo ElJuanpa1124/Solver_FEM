@@ -23,7 +23,7 @@ jobs:
           pyvista: false
           install-mesa3d-offscreen: false
       - run: pytest -q
-      - run: pyinstaller --noconfirm empaquetado/estructural.spec
+      - run: pyinstaller --noconfirm empaquetado/myonx.spec
       - name: Probar el programa
         shell: pwsh
         run: |
@@ -38,8 +38,8 @@ jobs:
           $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
           Get-ChildItem env:PYTHON*, env:pythonLocation -ErrorAction SilentlyContinue | Remove-Item
           Set-Location $carpeta
-          ./estructural.exe --validar
-          $modelos | ForEach-Object { ./estructural.exe $_ }
+          ./myonx.exe --validate
+          $modelos | ForEach-Object { ./myonx.exe $_ }
           foreach ($m in $modelos) {
             $imagen = "$capturas/$([IO.Path]::GetFileNameWithoutExtension($m)).png"
             $p = Start-Process "./Myon-X.exe" -ArgumentList "--probar", "`"$m`"", "`"$imagen`"" -PassThru -Wait
@@ -55,7 +55,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $iscc = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          $version = python -c "import estructural; print(estructural.__version__)"
+          $version = python -c "import myonx; print(myonx.__version__)"
           & $iscc /Qp "/DVersion=$version" empaquetado/instalador.iss
           $destino = "$env:LOCALAPPDATA/Programs/Myon-X"
           $programas = "$env:APPDATA/Microsoft/Windows/Start Menu/Programs"
@@ -66,24 +66,25 @@ jobs:
               "/CURRENTUSER", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
             if ($p.ExitCode -ne 0) { throw "el instalador falló (código $($p.ExitCode))" }
             if ($vez -eq 1) {
-              # Lo que dejaba la versión 0.3.0, con el nombre anterior.
+              # Lo que dejaban las versiones anteriores, con otros nombres.
               Set-Content "$destino/_internal/vieja.dll" "x"
               Set-Content "$destino/Estructural App.exe" "x"
+              Set-Content "$destino/estructural.exe" "x"
               New-Item -ItemType Directory $anterior | Out-Null
               Copy-Item "$menu/Myon-X.lnk" "$anterior/Análisis estructural.lnk"
             }
           }
           if (Test-Path "$destino/_internal/vieja.dll") { throw "la actualización deja bibliotecas viejas" }
           if (-not (Test-Path "$destino/_internal/docs/guia.md")) { throw "falta la guía" }
-          foreach ($r in "$destino/Estructural App.exe", $anterior) { if (Test-Path $r) { throw "queda $r" } }
+          foreach ($r in "$destino/Estructural App.exe", "$destino/estructural.exe", $anterior) { if (Test-Path $r) { throw "queda $r" } }
           if (-not (Get-ChildItem $menu -Recurse -Filter *.lnk)) { throw "falta el acceso en el menú de inicio" }
-          & "$destino/estructural.exe" ejemplos/armadura_parametrica.py
+          & "$destino/myonx.exe" ejemplos/parametric_truss.py
           $p = Start-Process "$destino/Myon-X.exe" -PassThru -Wait -ArgumentList `
-            "--probar", "`"$(Resolve-Path ejemplos/tubo_a_presion.py)`"", "`"$(Resolve-Path capturas)/instalado.png`""
+            "--probar", "`"$(Resolve-Path ejemplos/pressurized_tube.py)`"", "`"$(Resolve-Path capturas)/instalado.png`""
           if ($p.ExitCode -ne 0) { throw "el programa instalado falló (código $($p.ExitCode))" }
           Start-Process "$destino/unins000.exe" -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
-          for ($i = 0; (Test-Path "$destino/estructural.exe") -and $i -lt 30; $i++) { Start-Sleep 1 }
-          if (Test-Path "$destino/estructural.exe") { throw "la desinstalación no borró el programa" }
+          for ($i = 0; (Test-Path "$destino/myonx.exe") -and $i -lt 30; $i++) { Start-Sleep 1 }
+          if (Test-Path "$destino/myonx.exe") { throw "la desinstalación no borró el programa" }
       - uses: actions/upload-artifact@v7
         with:
           name: instalador-windows

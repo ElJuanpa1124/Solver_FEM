@@ -482,7 +482,7 @@ COMPONENTES = {"sx": 0, "sy": 1, "sz": 2, "sxy": 3, "syz": 4, "szx": 5}
 
 
 class SolidResults:
-    """Desplazamientos, reacciones y esfuerzos de un sólido resuelto."""
+    """Displacements, reactions and stresses of a solved solid."""
 
     def __init__(self, mesh: Malla, materials, u, reactions, forces, formulation, T=None, T0=0.0):
         self.mesh, self.materials = mesh, materials
@@ -492,8 +492,8 @@ class SolidResults:
         self._esfuerzos = None
 
     @property
-    def esfuerzos_elemento(self):
-        """Lista con un arreglo (elementos, nodos, 6) por bloque, sin promediar."""
+    def element_stresses(self):
+        """List with an array (elements, nodes, 6) per block, without averaging."""
         if self._esfuerzos is None:
             self._esfuerzos = []
             for b in self.mesh.bloques:
@@ -509,17 +509,17 @@ class SolidResults:
         return self._esfuerzos
 
     def stress(self, bodies=None):
-        """Esfuerzo promediado en cada nodo, (nodos, 6).
+        """Averaged stress at each node, (nodes, 6).
 
-        Solo promedia entre elementos del mismo material. En la frontera entre dos
-        materiales queda el lado con mayor von Mises. Con `cuerpos` usa solo esos
-        cuerpos, y los demás nodos quedan en NaN.
+        It averages only between elements of the same material. At the boundary between two
+        materials, the side with the higher von Mises stress is kept. With `bodies` it uses only
+        those bodies, and the other nodes are NaN.
         """
         n = len(self.mesh.nodes)
         salida, mayor = np.full((n, 6), np.nan), np.full(n, -1.0)
         usados = [
             (b, s)
-            for b, s in zip(self.mesh.bloques, self.esfuerzos_elemento)
+            for b, s in zip(self.mesh.bloques, self.element_stresses)
             if bodies is None or b.body in bodies
         ]
         for m in dict.fromkeys(self.materials[b.body] for b, _ in usados):
@@ -536,7 +536,7 @@ class SolidResults:
         return salida
 
     def field(self, name, bodies=None):
-        """Un valor por nodo: ux uy uz u T, sx sy sz sxy syz szx, vm, s1 s2 s3."""
+        """One value per node: ux uy uz u T, sx sy sz sxy syz szx, vm, s1 s2 s3."""
         if name in ("ux", "uy", "uz"):
             return self.u[:, "xyz".index(name[1])].copy()
         if name == "T":
@@ -558,11 +558,11 @@ class SolidResults:
         return int(np.linalg.norm(self.mesh.nodes - np.asarray(point, float), axis=1).argmin())
 
     def at(self, point, name):
-        """Valor en el nodo más cercano a `punto`."""
+        """Value at the node closest to `point`."""
         return float(self.field(name)[self.nearest_node(point)])
 
     def maximum(self, name):
-        """(valor, punto) donde el resultado es mayor."""
+        """(value, point) where the result is highest."""
         c = self.field(name)
         i = int(np.nanargmax(c))
         return float(c[i]), self.mesh.nodes[i].copy()
@@ -575,12 +575,12 @@ class SolidResults:
         return float(v)
 
     def equilibrium(self):
-        """Suma de cargas y reacciones [F, M respecto al origen]. Debe ser casi cero."""
+        """Sum of loads and reactions [F, M about the origin]. It must be almost zero."""
         t = self.forces + self.reactions
         return np.r_[t.sum(0), np.cross(self.mesh.nodes, t).sum(0)]
 
     def save_vtk(self, file):
-        """Escribe la malla y los resultados para abrirlos en ParaView."""
+        """Writes the mesh and the results to open them in ParaView."""
         m, s = self.mesh, self.stress()
         with open(file, "w", encoding="ascii") as a:
             m.escribir_vtk(a)

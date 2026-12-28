@@ -1,4 +1,4 @@
-﻿; Instalador de Windows. Uso, después de PyInstaller: iscc /DVersion=0.5.0 empaquetado\instalador.iss
+﻿; Instalador de Windows. Uso, después de PyInstaller: iscc /DVersion=0.6.0 empaquetado\instalador.iss
 ; Se instala para el usuario actual y no pide permisos de administrador.
 #ifndef Version
   #define Version "0.0.0"
@@ -37,6 +37,7 @@ Name: "escritorio"; Description: "{cm:CreateDesktopIcon}"
 Type: filesandordirs; Name: "{app}\_internal"
 ; Restos del nombre anterior.
 Type: files; Name: "{app}\Estructural App.exe"
+Type: files; Name: "{app}\estructural.exe"
 Type: filesandordirs; Name: "{userprograms}\Análisis estructural"
 Type: files; Name: "{userdesktop}\Análisis estructural.lnk"
 

@@ -3,7 +3,6 @@ import pytest
 
 from myonx import FrameModel, ModelError, salida
 from myonx.archivos import PROPIEDADES, leer_propiedad, plantilla
-from myonx.externas import Nube, leer
 from myonx.geometria import SolidModel
 
 
@@ -95,100 +94,6 @@ def test_densidad_segun_la_temperatura():
     assert m.solve().reaction(m.faces(x="min"))[2] == pytest.approx(4 * 7500 * 10)
 
 
-# ---- temperaturas de otros programas --------------------------------------------------
-def campo(p):
-    return 20 + 30 * p[:, 0] - 5 * p[:, 1] + 2 * p[:, 2]
-
-
-def nodos_de_ansys(factor=1.0):
-    x = np.stack(np.meshgrid(np.linspace(0, 4, 17), np.linspace(0, 1, 5), np.linspace(0, 1, 5)), -1).reshape(-1, 3)
-    return x * factor, campo(x)
-
-
-def aplicar(ruta, **k):
-    m = SolidModel()
-    placa(m, E=200e9, expansion=1e-5)
-    m.support(m.faces(x="min"))
-    m.apply_temperature(ruta, **k)
-    r = m.solve()
-    return r.T, campo(r.mesh.nodes)
-
-
-@pytest.mark.parametrize("coma, codificacion", [(False, "cp1252"), (True, "cp1252"), (False, "utf-8"), (True, "utf-16")])
-def test_exportacion_de_ansys_mechanical(tmp_path, coma, codificacion):
-    x, T = nodos_de_ansys(1000)
-    lineas = ["Node Number\tX Location (mm)\tY Location (mm)\tZ Location (mm)\tTemperature (°C)"]
-    lineas += [f"{i}\t{p[0]:.6g}\t{p[1]:.6g}\t{p[2]:.6g}\t{t:.6e}" for i, (p, t) in enumerate(zip(x, T), 1)]
-    texto = "\r\n".join(lineas) + "\r\n"
-    a = escribir(tmp_path / "t.txt", texto.replace(".", ",") if coma else texto, codificacion)
-    obtenida, exacta = aplicar(a, scale=1e-3)
-    assert obtenida == pytest.approx(exacta, abs=1e-3)
-    with pytest.raises(ModelError, match="try scale=0.001"):
-        aplicar(a)
-
-
-def listados(x, T):
-    nlist = "\n LIST ALL SELECTED NODES.   DSYS=      0\n"
-    prnsol = "\n PRINT TEMP NODAL SOLUTION PER NODE\n"
-    for i in range(0, len(x), 20):
-        nlist += "\n   NODE        X             Y             Z           THXY     THYZ     THZX\n"
-        prnsol += "\n  ***** POST1 NODAL DEGREE OF FREEDOM LISTING *****\n\n  LOAD STEP=     1  SUBSTEP=     1\n"
-        prnsol += "   TIME=    1.0000      LOAD CASE=   0\n\n    NODE       TEMP\n"
-        for k in range(i, min(i + 20, len(x))):
-            # Las coordenadas negativas salen pegadas a la columna anterior.
-            nlist += f"{k + 1:8d} " + "".join(f"{v:14.7E}" for v in x[k]) + "     0.00     0.00     0.00\n"
-            prnsol += f"{k + 1:8d}  {T[k]:.5f}\n"
-    prnsol += "\n MAXIMUM ABSOLUTE VALUES\n NODE         17\n VALUE    140.00\n"
-    return nlist, prnsol
-
-
-def test_listados_de_apdl(tmp_path):
-    x, T = nodos_de_ansys()
-    x = x - [0, 0.5, 0.5]
-    nlist, prnsol = listados(x, T)
-    n, t = escribir(tmp_path / "nlist.lis", nlist), escribir(tmp_path / "prnsol.lis", prnsol)
-    juntos = escribir(tmp_path / "todo.lis", nlist + prnsol)
-    for nube in (leer(t, n), leer(juntos)):
-        assert np.allclose(nube.points, x, atol=1e-6) and np.allclose(nube.T, T, atol=1e-4)
-    with pytest.raises(ModelError, match="no coordinates"):
-        leer(t)
-    with pytest.raises(ModelError, match="no node coordinates"):
-        leer(t, t)
-
-
-@pytest.mark.parametrize("cabeza, separador", [("", " "), ("x,y,z,T\n", ","), ("[Data]\nX [ m ], Y [ m ], Z [ m ], Temperature [ K ]\n", ", ")])
-def test_tablas_de_puntos(tmp_path, cabeza, separador):
-    x, T = nodos_de_ansys()
-    filas = "\n".join(separador.join(f"{v:.9g}" for v in (*p, t)) for p, t in zip(x, T))
-    obtenida, exacta = aplicar(escribir(tmp_path / "p.csv", cabeza + filas))
-    assert obtenida == pytest.approx(exacta, abs=1e-5)
-
-
-def test_archivos_de_temperatura_que_no_sirven(tmp_path):
-    a = tmp_path / "malo.txt"
-    for texto, error in (
-        ("hola\n", "no temperatures"), ("1 2 3\n4 5 6\n", "without a header"), ("0 0 0 1\n1 1 1 2\n", "at least four"),
-        ("NODE X Y Z TEMP\n1 0,0 0,0 0,0 20,5\n", "numbers for 5 columns"),
-    ):  # fmt: skip
-        with pytest.raises(ModelError, match=error):
-            leer(escribir(a, texto))
-    x, T = nodos_de_ansys()
-    with pytest.raises(ModelError, match="do not cover"):
-        Nube(x + [9, 0, 0], T, "nube").interpolar(x)
-    with pytest.raises(ModelError, match="scale"):
-        leer(a, scale=0)
-
-
-def test_la_nube_sigue_un_campo_curvo():
-    g = np.random.default_rng(1)
-    x = g.random((8000, 3))
-    f = lambda p: 100 * np.sin(2 * p[:, 0]) * np.cos(p[:, 1]) + 20 * p[:, 2] ** 2  # noqa: E731
-    p = 0.02 + 0.96 * g.random((2000, 3))
-    T = Nube(x, f(x), "nube").interpolar(p)
-    assert np.abs(T - f(p)).max() < 1.0
-    assert np.allclose(Nube(x, f(x), "nube").interpolar(x[:50]), f(x[:50]), atol=1e-3)
-
-
 # ---- archivos de salida ----------------------------------------------------------------
 def test_resultado_termico_de_ida_y_vuelta(tmp_path):
     m = SolidModel()
@@ -208,6 +113,8 @@ def test_resultado_termico_de_ida_y_vuelta(tmp_path):
     salida.guardar(T[0], tmp_path / "structural_r")
     with pytest.raises(ModelError, match="thermal one is needed"):
         m.apply_temperature(tmp_path / "structural_r.myx")
+    with pytest.raises(ModelError, match="not a results file"):
+        m.apply_temperature(str(tmp_path / "structural_r.csv"))
     tabla = np.genfromtxt(tmp_path / "structural_r.csv", delimiter=",", names=True)
     assert np.allclose(tabla["ux"], T[0].u[:, 0], rtol=1e-6, atol=1e-12)
     (tmp_path / "structural_mio.csv").write_text("no es del programa")

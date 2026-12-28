@@ -94,10 +94,10 @@ def _finito(name, valor):
 
 
 class FrameModel:
-    """Estructura de barras y vigas. Usa cualquier sistema de unidades coherente.
+    """Structure of beams and truss members. Use any consistent system of units.
 
-    tipo: "espacial" (6 GDL por nodo), "plano" (marcos y armaduras en X-Y) o
-    "emparrillado" (estructura en X-Y cargada en Z).
+    kind: "space" (6 DOF per node), "plane" (frames and trusses in X-Y) or
+    "grid" (structure in X-Y loaded along Z).
     """
 
     def __init__(self, kind="space"):
@@ -115,7 +115,7 @@ class FrameModel:
 
     # ---- propiedades -----------------------------------------------------
     def material(self, name, E, nu=None, G=None):
-        """Define un material con E y, además, nu o G. Sin ninguno usa nu = 0.3."""
+        """Defines a material with E and also nu or G. With neither, nu = 0.3."""
         E = _positivo("E", E)
         if nu is not None and G is not None:
             raise ModelError("give nu or G, not both")
@@ -129,11 +129,11 @@ class FrameModel:
         return name
 
     def section(self, name, A, Iy=0.0, Iz=0.0, J=0.0, Asy=None, Asz=None, cy=None, cz=None):
-        """Define una sección por sus propiedades.
+        """Defines a cross section by its properties.
 
-        Iz flexiona en el plano local x-y; Iy en el x-z. Asy y Asz son áreas de
-        cortante: si faltan, no hay deformación por cortante. cy y cz son las
-        distancias a la fibra extrema, necesarias para el esfuerzo por flexión.
+        Iz bends in the local x-y plane; Iy in x-z. Asy and Asz are shear areas: without
+        them there is no shear deformation. cy and cz are the distances to the extreme
+        fiber, needed for the bending stress.
         """
         _positivo("A", A)
         for n, v in (("Iy", Iy), ("Iz", Iz), ("J", J)):
@@ -147,7 +147,7 @@ class FrameModel:
         return name
 
     def rectangular_section(self, name, b, h, shear=False):
-        """Rectángulo de peralte h en el eje local y, y ancho b en el eje local z."""
+        """Rectangle with depth h along the local y axis and width b along the local z axis."""
         b, h = _positivo("b", b), _positivo("h", h)
         A, (c, a) = b * h, sorted((b, h))
         J = a * c**3 * (1 / 3 - 0.21 * c / a * (1 - c**4 / (12 * a**4)))
@@ -155,7 +155,7 @@ class FrameModel:
         return self.section(name, A, h * b**3 / 12, b * h**3 / 12, J, As, As, h / 2, b / 2)
 
     def circular_section(self, name, d, inner_d=0.0):
-        """Círculo macizo o tubo."""
+        """Solid circle or tube."""
         d = _positivo("d", d)
         if not 0 <= inner_d < d:
             raise ModelError("inner_d must be between 0 and d")
@@ -171,7 +171,7 @@ class FrameModel:
 
     # ---- geometría -------------------------------------------------------
     def node(self, x, y=0.0, z=0.0):
-        """Agrega un nodo y devuelve su número (empiezan en 1)."""
+        """Adds a node and returns its number (they start at 1)."""
         p = np.array([x, y, z], float)
         if not np.all(np.isfinite(p)):
             raise ModelError("the coordinates must be finite numbers")
@@ -182,16 +182,16 @@ class FrameModel:
         return n
 
     def truss(self, i, j, material, section):
-        """Barra de armadura: solo fuerza axial.
+        """Truss member: axial force only.
 
-        Una carga distribuida transversal pasa a los nodos, sin flexión en la barra.
+        A transverse distributed load goes to the nodes, without bending the member.
         """
         return self._elemento("truss", i, j, material, section, None, ())
 
     def beam(self, i, j, material, section, hinged=None, y_axis=None):
-        """Viga o columna. `articulado` libera la flexión en "i", "j" o "ambos".
+        """Beam or column. `hinged` releases bending at "i", "j" or "both".
 
-        Con "ambos" tampoco transmite torsión.
+        With "both" it does not transmit torsion either.
         """
         ends = {None: (), "i": (4, 5), "j": (10, 11), "both": (4, 5, 10, 11)}
         if hinged not in ends:
@@ -234,15 +234,14 @@ class FrameModel:
 
     # ---- apoyos y cargas ---------------------------------------------------
     def support(self, node, kind=None, angle=None, axes=None, **values):
-        """Restringe un nodo.
+        """Restrains a node.
 
-        tipo: "fijo", "articulado" o una lista como "ux uy". Los `valores` imponen
-        un desplazamiento, por ejemplo uy=-0.01. Sin tipo, restringe solo los grados
-        de libertad con valor, o todos si no hay ninguno. Varias llamadas en un nodo
-        se suman. Para un apoyo inclinado, `angulo`
-        gira los ejes del nodo en grados alrededor de Z; `ejes` da una matriz 3x3
-        cuyas filas son esos ejes. Los desplazamientos impuestos y los apoyos
-        elásticos del nodo siguen esos mismos ejes.
+        kind: "fixed", "pinned" or a list such as "ux uy". The `values` impose a
+        displacement, for example uy=-0.01. Without kind, it restrains only the degrees
+        of freedom with a value, or all of them if there is none. Several calls on a node
+        add up. For an inclined support, `angle` rotates the axes of the node in degrees
+        about Z; `axes` gives a 3x3 matrix whose rows are those axes. The imposed
+        displacements and the spring supports of the node follow the same axes.
         """
         self._nodo(node)
         if kind is None:
@@ -278,7 +277,7 @@ class FrameModel:
             self.axes[node] = R
 
     def spring_support(self, node, **rigideces):
-        """Resorte a tierra, por ejemplo uy=5000."""
+        """Spring to ground, for example uy=5000."""
         self._nodo(node)
         for g, k in rigideces.items():
             if g not in GDL:
@@ -288,7 +287,7 @@ class FrameModel:
             self.resortes[node, GDL.index(g)] = _positivo(g, k)
 
     def load(self, node, **forces):
-        """Suma fuerzas (fx fy fz) y momentos (mx my mz) globales a un nodo."""
+        """Adds global forces (fx fy fz) and moments (mx my mz) to a node."""
         self._nodo(node)
         f = self.cargas.setdefault(node, np.zeros(6))
         for name, v in forces.items():
@@ -300,9 +299,9 @@ class FrameModel:
             f[c] += _finito(name, v)
 
     def distributed_load(self, element, q, q_end=None, axes="global"):
-        """Suma una carga por unidad de longitud, (qx, qy, qz).
+        """Adds a load per unit length, (qx, qy, qz).
 
-        Con `q_final` varía linealmente desde el nodo i hasta el j.
+        With `q_end` it varies linearly from node i to node j.
         """
         if element not in self.elements:
             raise ModelError(f"element {element!r} does not exist")
@@ -327,7 +326,7 @@ class FrameModel:
 
     # ---- solución ----------------------------------------------------------
     def solve(self):
-        """Resuelve el modelo y devuelve los `Resultados`."""
+        """Solves the model and returns its `FrameResults`."""
         from .resultados import FrameResults
 
         if not self.elements:

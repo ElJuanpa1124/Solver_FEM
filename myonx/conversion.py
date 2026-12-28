@@ -33,6 +33,7 @@ OPCIONES = {
         "mejorada": "enhanced", "completa": "full", "directo": "direct", "iterativo": "iterative",
     },
 }  # fmt: skip
+IGUALES = {"material"}  # comandos que se llaman igual, con argumentos que sí cambian
 CALIDAD = {"minima": "minimum", "media": "mean", "malos": "poor", "elementos": "elements"}
 METODOS = {
     "achaflanar": "chamfer", "analisis": "analysis", "aplicar_temperatura": "apply_temperature", "apoyo": "support",
@@ -79,6 +80,15 @@ ARGUMENTOS = {
 }  # fmt: skip
 
 
+# Comentarios que escribía la ventana al separar los análisis.
+COMENTARIOS = {
+    "# ---- Análisis térmico: su malla, sus cargas y su cálculo ----":
+    "# ---- Thermal analysis: mesh, loads and solution ----",
+    "# ---- Análisis estructural: su malla, sus apoyos, sus cargas y su cálculo ----":
+    "# ---- Structural analysis: mesh, supports, loads and solution ----",
+}  # fmt: skip
+
+
 def es_viejo(codigo):
     return bool(re.search(rf"^\s*(from|import)\s+{VIEJO}\b", codigo, re.M))
 
@@ -91,7 +101,10 @@ def convertir(codigo):
         arbol = ast.parse(codigo)
     except (SyntaxError, ValueError):
         return codigo
-    return _Conversion(codigo, arbol).hacer()
+    nuevo = _Conversion(codigo, arbol).hacer()
+    for a, b in COMENTARIOS.items():
+        nuevo = nuevo.replace(a, b)
+    return nuevo
 
 
 class _Conversion:
@@ -207,7 +220,7 @@ class _Conversion:
         if isinstance(f, ast.Name):
             return next((k for k, v in CLASES.items() if f.id == k and self.clases.get(f.id) == v), None)
         if isinstance(f, ast.Attribute) and not self._ajeno(f) and f.attr not in self.propios:
-            return f.attr if f.attr in METODOS or f.attr in CLASES else None
+            return f.attr if f.attr in METODOS or f.attr in CLASES or f.attr in IGUALES else None
         return None
 
     def _llamada(self, n, opciones):
