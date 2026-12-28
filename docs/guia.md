@@ -83,10 +83,15 @@ for i in range(6):
 
 Materials are defined and assigned once, in the **Geometry** tab, and serve every analysis. With a single material you do not need to assign it. To change one, choose its name in **Define or edit a material**, or right-click it in the **Model** panel.
 
-Leave empty the properties you do not use. Each property has two modes:
+The form lists the properties. Press **Edit...** next to one to define it in its own window. When it is ready, the list marks it with ✓; ⚠ means that its file or its table cannot be used, and the tooltip says why. Leave undefined the properties you do not use. Then press **Add to model**.
 
-- **Constant**: one value for every temperature.
-- **From file**: the values at several temperatures, read from a text file. Between two points the program interpolates linearly; outside the file it uses the value at the end.
+A property can be given in three ways:
+
+- **Constant**: one value for every temperature. A variable or a formula of the script is also valid.
+- **Table**: temperature and value, typed in the window.
+- **From file**: the values at several temperatures, read from a text file.
+
+Between two points the program interpolates linearly; outside them it uses the value at the end. The window shows the curve as the solver reads it: move the cursor over the plot to read values.
 
 The file starts with the name of the property and the units, followed by one point per line:
 
@@ -107,12 +112,11 @@ The file starts with the name of the property and the units, followed by one poi
 | Specific heat | `SPECIFIC_HEAT` | `specific_heat` |
 | Thermal expansion | `THERMAL_EXPANSION` | `expansion` |
 
-- **Template** saves an example file with the right header, ready to edit.
-- **Plot** shows the curve as the solver reads it, with its table. Move the cursor over the plot to read values.
+- **Template...** saves an example file with the right header, ready to edit.
 - The units are only a label: the program does not convert them. Use the same units as in the rest of the model.
 - If the file is in the folder of the script, or below it, the path is relative: you can move the whole folder.
 
-In the script, a property can also be a table:
+In the script, a table is a list of points:
 
 ```python
 m.material("steel", E="properties/E.csv", nu=0.3, expansion=[(20, 11.5e-6), (400, 13.5e-6)])
