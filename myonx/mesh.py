@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .conversion import con_nombres_viejos
 from .errores import ModelError
 from .formas import FORMAS
 
@@ -29,6 +30,7 @@ class Bloque:
     body: int = 1
 
 
+@con_nombres_viejos
 @dataclass
 class Malla:
     """Nodos y elementos. `caras`, `aristas` y `vertices` los enlazan con la geometría."""

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..conversion import convertir
+from ..conversion import admitir_importacion, convertir
 from ..errores import ModelError
 from ..model import FrameModel
 from .vigia import Alto, HaceFalta, Vigia
@@ -61,22 +61,33 @@ def _escribir_resultados(vigia, nombres, apartado, carpeta, resumenes):
     from ..termico import ThermalResults
 
     pedidos = [apartado] if apartado else ["thermal", "structural"]
-    usados = set()
+    lista, usados = [], set()
+    for i, (_, r) in enumerate(vigia.resultados):
+        a = "thermal" if isinstance(r, ThermalResults) else "structural"
+        if a not in pedidos:
+            continue
+        nombre = re.sub(r"\W+", "_", nombres.get(id(r), f"result{i + 1}")).strip("_")
+        while (a, nombre.lower()) in usados:
+            nombre += "_"
+        usados.add((a, nombre.lower()))
+        lista.append((a, nombre, r))
     try:
-        for a in pedidos:
-            archivos.quitar_anteriores(carpeta, a)
-        for i, (_, r) in enumerate(vigia.resultados):
-            a = "thermal" if isinstance(r, ThermalResults) else "structural"
-            if a not in pedidos:
-                continue
-            nombre = re.sub(r"\W+", "_", nombres.get(id(r), f"result{i + 1}")).strip("_")
-            while (a, nombre.lower()) in usados:
-                nombre += "_"
-            usados.add((a, nombre.lower()))
-            escritos = archivos.guardar(r, carpeta / f"{a}_{nombre}")
-            resumenes.append((f"{a} result {nombre}", f"{r.summary()}\nFiles: {', '.join(escritos)}"))
+        escritos, fallos = archivos.guardar_todos(lista, carpeta, vigia.leidos)
     except OSError as e:
-        print(f"Warning: the results could not be written in {carpeta}: {e.strerror or e}", flush=True)
+        print(
+            f"Warning: the results could not be written in {carpeta}: {e.strerror or e}. "
+            "The result files there may be from a previous run",
+            flush=True,
+        )
+        return
+    if fallos:
+        print(
+            f"Warning: another program is using {', '.join(fallos)}, so it could not be replaced and still has the results "
+            "of a previous run. Close it and solve again",
+            flush=True,
+        )
+    for (a, nombre, r), e in zip(lista, escritos):
+        resumenes.append((f"{a} result {nombre}", f"{r.summary()}\nFiles: {', '.join(e)}"))
 
 
 def _ejecutar(archivo, salida, modo, original, apartado, guardados, resultados):
@@ -123,6 +134,7 @@ def _correr(codigo, archivo, modo, apartado, guardados, de_verdad):
     """Ejecuta el script. Devuelve (vigía, variables, error, si faltó un resultado que se saltó)."""
     espacio = {"__name__": "__main__", "__file__": str(archivo)}
     error, falta = None, False
+    admitir_importacion()
     sys.path.insert(0, str(archivo.parent))
     vigia = Vigia(codigo, str(archivo), modo, apartado, guardados, de_verdad)
     try:

@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from myonx import FrameModel, ModelError, salida
-from myonx.archivos import PROPIEDADES, leer_propiedad, plantilla
+from myonx.archivos import PROPIEDADES, leer_propiedad, localizar, plantilla
 from myonx.geometria import SolidModel
 
 
@@ -117,9 +117,6 @@ def test_resultado_termico_de_ida_y_vuelta(tmp_path):
         m.apply_temperature(str(tmp_path / "structural_r.csv"))
     tabla = np.genfromtxt(tmp_path / "structural_r.csv", delimiter=",", names=True)
     assert np.allclose(tabla["ux"], T[0].u[:, 0], rtol=1e-6, atol=1e-12)
-    (tmp_path / "structural_mio.csv").write_text("no es del programa")
-    salida.quitar_anteriores(tmp_path, "structural")
-    assert {p.name for p in tmp_path.glob("structural_*")} == {"structural_mio.csv"}
 
 
 def test_salida_de_barras(tmp_path):
@@ -128,3 +125,11 @@ def test_salida_de_barras(tmp_path):
     m.node(0), m.node(1), m.beam(1, 2, "a", "s"), m.support(1), m.load(2, fy=-10)
     nombres = salida.guardar(m.solve(), tmp_path / "structural_r")
     assert len(nombres) == 4 and all((tmp_path / n).is_file() for n in nombres)
+
+
+def test_archivo_junto_al_script_desde_otra_carpeta(tmp_path, monkeypatch):
+    """En el ejecutable las rutas del código del programa son relativas: se reconoce por el nombre del módulo."""
+    (tmp_path / "E.csv").write_text('"# MYONX_PROPERTY: YOUNGS_MODULUS"\n"# UNITS: degC, Pa",\n20,1e9\n')
+    espacio = {"__name__": "__main__", "__file__": str(tmp_path / "s.py"), "f": localizar}
+    exec("r = f('E.csv')", espacio)
+    assert espacio["r"] == tmp_path / "E.csv" and leer_propiedad(espacio["r"], "E").unidades == ("degC", "Pa")

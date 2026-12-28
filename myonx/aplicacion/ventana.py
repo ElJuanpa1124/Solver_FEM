@@ -518,12 +518,14 @@ class Ventana(QMainWindow):
         return ruta.as_posix()
 
     def guardar(self, otro=False):
-        ruta, codigo = self.archivo, self.editor.codigo()
+        ruta, codigo, movidas = self.archivo, self.editor.codigo(), []
         if ruta is None or otro is True:
             inicio = str(ruta or self._carpeta() / "model.py")
             ruta = self._pedir_ruta("Save", inicio, "Models (*.py)", ".py")
             if not ruta:
                 return False
+            if self.archivo and self.archivo.parent.resolve() != ruta.parent.resolve():
+                codigo, movidas = guion.mover_rutas(codigo, self.archivo.parent, ruta.parent)
         else:
             try:
                 ajeno = ruta.exists() and _leer(ruta)[0] != self._en_disco
@@ -538,6 +540,9 @@ class Ventana(QMainWindow):
             return False
         self.archivo, self._en_disco = ruta, codigo
         QSettings().setValue("folder", str(ruta.parent))
+        if movidas:
+            self.editor.poner(codigo)
+            self._renglon(f"◆ The script is now in another folder: it still reads {', '.join(movidas)}")
         self.editor.document().setModified(False)
         self._titulo()
         return True

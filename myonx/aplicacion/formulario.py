@@ -60,6 +60,7 @@ class _Cuerpos(QWidget):
         c.setSpacing(2)
         self.casillas = [QCheckBox(v) for v in variables]
         for x in self.casillas:
+            x.setToolTip("Include this body in the command. You can also click it in the 3D view")
             c.addWidget(x)
         if not variables:
             c.addWidget(QLabel("There are no named bodies"))
@@ -190,6 +191,7 @@ class Comandos(QWidget):
         self.carpeta = Path.home  # dónde se buscan los archivos
         self.relativa = str  # cómo se escribe en el script la ruta de un archivo
         self._de_la_vista = ""
+        self._cargado = "", None  # material que muestra el formulario y sus propiedades en el script
         self.arbol = QTreeWidget()
         self.arbol.setHeaderHidden(True)
         self.arbol.setIndentation(14)
@@ -270,7 +272,10 @@ class Comandos(QWidget):
         if self.comando and any(cambia):
             textos = [self._texto(e) for e in self.entradas]
             modos = [e.modo.currentText() if isinstance(e, _Propiedad) else None for e in self.entradas]
+            cargado, aviso = self._cargado, self.error.text() if not self.error.isHidden() else ""
             self.elegir(self.comando)
+            self._cargado = cargado
+            self.avisar(aviso)
             for e, t, modo in zip(self.entradas, textos, modos):
                 if isinstance(e, QLineEdit):
                     e.setText(t)
@@ -318,6 +323,7 @@ class Comandos(QWidget):
                     e.lineEdit().setPlaceholderText("No thermal analysis in the script yet")
                 elif c.tipo == "nombre_material":
                     e.activated.connect(lambda _, e=e: self.cargar_material(e.currentText()))
+                    e.lineEdit().editingFinished.connect(lambda e=e: self._escribio_material(e.currentText()))
             elif c.tipo == "propiedad":
                 fila = e = _Propiedad(c, self)
             elif c.tipo == "bodies":
@@ -357,6 +363,9 @@ class Comandos(QWidget):
         self.boton.setToolTip(ayuda)
         if not pide and any(c.tipo in ("body", "bodies") for c in (comando.campos if comando else ())):
             pide = "bodies"
+        self._cargado = "", None
+        if comando and comando.lugar == "material":
+            self._escribio_material(self.entradas[0].currentText())
         self.pide_seleccion.emit(pide)
 
     def _poner_temperatura_actual(self):
@@ -381,17 +390,41 @@ class Comandos(QWidget):
             entrada.setText(self.relativa(a))
 
     def cargar_material(self, nombre):
-        """Pone en el formulario las propiedades que ya tiene un material del script."""
+        """Pone en el formulario las propiedades que ya tiene un material del script. Devuelve si pudo."""
         datos = leer_material(self.codigo, self.modelo, nombre)
-        if datos is None:
-            self.avisar(f"{nombre} is not defined in a simple line of the script; edit it there")
-            return
-        self.avisar("")
+        self._cargado = nombre, datos
         for c, e in zip(self.comando.campos, self.entradas):
+            texto = "" if datos is None else datos.get(c.clave, "0.3" if c.clave == "nu" else "")
             if isinstance(e, _Propiedad):
-                e.poner(datos.get(c.clave, "0.3" if c.clave == "nu" else ""))
+                e.poner(texto)
             elif c.clave:
-                e.setText(datos.get(c.clave, ""))
+                e.setText(texto)
+        self.avisar(f"{nombre} is not defined in a simple line of the script; edit it there" if datos is None else "")
+        return datos is not None
+
+    def _escribio_material(self, nombre):
+        """Al escribir el nombre de un material que ya existe, muestra sus propiedades."""
+        nombre = nombre.strip()
+        if nombre != self._cargado[0] and self._existe_material(nombre):
+            self.cargar_material(nombre)
+
+    def _existe_material(self, nombre):
+        if leer_material(self.codigo, self.modelo, nombre) is not None:
+            return True
+        # Uno definido, por ejemplo, en un ciclo solo se conoce por el modelo ya calculado.
+        return nombre in self._opciones(self.escena, "nombre_material") and nombre in self.codigo
+
+    def _revisar_material(self):
+        """No deja reemplazar un material sin haber mostrado antes lo que tiene."""
+        nombre = self.entradas[0].currentText().strip()
+        if not self._existe_material(nombre):
+            return True
+        datos = leer_material(self.codigo, self.modelo, nombre)
+        if datos is not None and self._cargado == (nombre, datos):
+            return True
+        if self.cargar_material(nombre):
+            self.avisar(f"{nombre} already exists. These are its current properties: change them and press the button again")
+        return False
 
     def poner_seleccion(self, texto):
         """Escribe la selección de la vista en el campo que la espera."""
@@ -426,6 +459,8 @@ class Comandos(QWidget):
 
     def _agregar(self):
         k = self.comando
+        if k.lugar == "material" and not self._revisar_material():
+            return
         try:
             variable = nombre_libre(self.codigo, k.base) if k.base else ""
             orden = catalogo.escribir(k, [self._texto(e) for e in self.entradas], self.modelo, variable)
@@ -434,4 +469,7 @@ class Comandos(QWidget):
             return
         self.avisar("")
         self.agregar.emit(orden, k.lugar)
+        if k.lugar == "material" and self.comando is k:
+            nombre = self.entradas[0].currentText().strip()
+            self._cargado = nombre, leer_material(self.codigo, self.modelo, nombre)
         self.poner_seleccion("")

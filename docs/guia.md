@@ -221,11 +221,11 @@ When you solve a saved script, Myon-X creates a folder next to it. For `bracket.
 | `*.vtk` | Mesh and result, to open them in ParaView |
 | `*.csv` | Values at every node, to open them in a spreadsheet |
 
-`<name>` is the variable of the result in the script. Solving again replaces the files of that analysis. **Solve > Open results folder** opens it. If the script has not been saved, these files are not written.
+`<name>` is the variable of the result in the script. Solving again replaces the files of that analysis; files you add to the folder are not touched. `files.json` is the list of those written by the program. **Solve > Open results folder** opens it. If the script has not been saved, these files are not written.
 
 ## Scripts from version 0.5
 
-Commands used to be in Spanish. When you open one of those scripts, the program converts its commands to English and says so in Messages. The file does not change until you save it. Your variables and comments stay as they were.
+Commands used to be in Spanish. When you open one of those scripts, the program converts its commands to English and says so in Messages. The file does not change until you save it. Your variables and comments stay as they were. Other files of yours that import `estructural` keep working without changes.
 
 ## Running without the window
 

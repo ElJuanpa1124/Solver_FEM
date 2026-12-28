@@ -10,6 +10,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.sparse.linalg import splu
 
+from .conversion import con_nombres_viejos
 from . import elements as el
 from .errores import ModelError, PrecisionError, MechanismError
 from .informe import informar
@@ -93,6 +94,7 @@ def _finito(name, valor):
     return float(valor)
 
 
+@con_nombres_viejos
 class FrameModel:
     """Structure of beams and truss members. Use any consistent system of units.
 

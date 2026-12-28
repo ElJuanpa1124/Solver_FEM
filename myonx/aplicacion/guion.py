@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import ast
 import io
+import json
 import re
 import tokenize
 from dataclasses import dataclass
+from pathlib import Path
 
 from ..errores import ModelError
 
 TERMICOS = ("solve_thermal", "solve_transient")
+LEEN = ("material", "apply_temperature", "import_cad")  # comandos que leen archivos
 CALCULO = ("solve", *TERMICOS, "generate_mesh", "mesh", "quality")
 
 SOLIDO = (
@@ -361,10 +364,50 @@ def _definicion_de_material(codigo, variable, nombre):
     return None
 
 
+def _en_un_renglon(texto):
+    """Una expresión en un solo renglón, sin sus comentarios y con sus textos intactos."""
+    if "\n" not in texto:
+        return texto
+    partes, fin = [], (1, 0)
+    for t in tokenize.generate_tokens(io.StringIO(f"({texto})").readline):
+        if t.type in (tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.ENDMARKER):
+            continue
+        junto = t.start == fin or t.string in "),]}" or (partes and partes[-1] in ("(", "[", "{"))
+        partes += [t.string] if junto else [" ", t.string]
+        fin = t.end
+    return "".join(partes)[1:-1]
+
+
+def mover_rutas(codigo, antes, ahora):
+    """Corrige las rutas relativas de los archivos que lee el script cuando cambia de carpeta.
+
+    Devuelve (código, [rutas cambiadas]). Solo cambia las que existen junto al script en `antes`.
+    """
+    arbol, lineas, cambios = _arbol(codigo), codigo.split("\n"), []
+    for n in ast.walk(arbol) if arbol else ():
+        if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in LEEN):
+            continue
+        con_nombre = n.func.attr == "material"  # su primer argumento es el nombre, no un archivo
+        for v in (*n.args[con_nombre:], *(k.value for k in n.keywords if not (con_nombre and k.arg == "name"))):
+            if not (isinstance(v, ast.Constant) and isinstance(v.value, str) and v.lineno == v.end_lineno):
+                continue
+            try:
+                ruta = antes / v.value
+                if Path(v.value).is_absolute() or not ruta.is_file() or (ahora / v.value).is_file():
+                    continue
+            except (OSError, ValueError):
+                continue
+            cambios.append((v, ruta.resolve().as_posix()))
+    for v, ruta in sorted(cambios, key=lambda x: (x[0].lineno, x[0].col_offset), reverse=True):
+        x = lineas[v.lineno - 1]
+        lineas[v.lineno - 1] = x[: _columna(x, v.col_offset)] + json.dumps(ruta, ensure_ascii=False) + x[_columna(x, v.end_col_offset) :]
+    return "\n".join(lineas), [r for _, r in cambios]
+
+
 def leer_material(codigo, variable, nombre):
     """{argumento: texto} de un material del script, o None si no está en una sentencia sencilla."""
     d = _definicion_de_material(codigo, variable, nombre)
-    return d and {k: " ".join(ast.get_source_segment(codigo, v).split()) for k, v in d[1].items() if k != "name"}
+    return d and {k: _en_un_renglon(ast.get_source_segment(codigo, v)) for k, v in d[1].items() if k != "name"}
 
 
 def poner_material(codigo, orden, variable, nombre):

@@ -2,12 +2,20 @@
 
 Solo cambia lo que es del programa: comandos, argumentos con nombre y opciones. Las variables, los
 textos y los comentarios de quien escribió el script quedan como estaban.
+
+Lo que no se puede reconocer leyendo el texto (una opción guardada en una variable, argumentos en un
+diccionario, otro archivo del usuario que importa `estructural`) se atiende al ejecutar: las clases
+aceptan también los nombres anteriores (`con_nombres_viejos`, `admitir_importacion`).
 """
 
 from __future__ import annotations
 
 import ast
+import functools
+import importlib
+import importlib.machinery
 import re
+import sys
 
 VIEJO = "estructural"
 CLASES = {
@@ -45,7 +53,7 @@ METODOS = {
     "desplazamiento": "displacement", "diagrama": "diagram", "dividir_aristas": "divide_edges",
     "dividir_en_hexaedros": "split_into_hexahedra", "ejes": "axes", "elementos": "elements", "eliminar": "delete",
     "en": "at", "equilibrio": "equilibrium", "es_transitorio": "is_transient", "esfera": "sphere", "esfuerzo":
-    "stress", "estructurar": "mapped_mesh", "exportar": "export_cad", "extruir": "extrude", "flujo": "heat_flux",
+    "stress", "estructurar": "mapped_mesh", "esfuerzos_elemento": "element_stresses", "exportar": "export_cad", "extruir": "extrude", "flujo": "heat_flux",
     "flujo_calor": "heat_flux", "forma_caras": "face_mesh", "fuerza": "force", "fuerzas": "forces", "generacion":
     "heat_generation", "girar": "rotate", "gravedad": "gravity", "guardar_csv": "save_csv", "guardar_vtk":
     "save_vtk", "historia": "history", "importar": "import_cad", "intersecar": "intersect", "malla": "mesh",
@@ -90,7 +98,7 @@ COMENTARIOS = {
 
 
 def es_viejo(codigo):
-    return bool(re.search(rf"^\s*(from|import)\s+{VIEJO}\b", codigo, re.M))
+    return bool(re.search(rf"^\s*(from\s+|import\s+([\w. ]+,\s*)*){VIEJO}\b", codigo, re.M))
 
 
 def convertir(codigo):
@@ -120,7 +128,6 @@ class _Conversion:
     def hacer(self):
         nodos = list(ast.walk(self.arbol))
         self._leer_nombres(nodos)
-        opciones = {}  # {variable que lleva una opción: valores posibles}
         for n in nodos:
             if isinstance(n, ast.ImportFrom):
                 self._importacion(n)
@@ -131,25 +138,12 @@ class _Conversion:
             elif isinstance(n, ast.Name) and n.id == VIEJO and self.con_modulo:
                 self._cambiar(n.lineno, n.col_offset, VIEJO, "myonx")
             elif isinstance(n, ast.Call):
-                self._llamada(n, opciones)
+                self._llamada(n)
             elif isinstance(n, ast.Subscript):
                 self._calidad(n)
         for n in nodos:
             if isinstance(n, ast.Attribute):
                 self._atributo(n)
-            elif isinstance(n, ast.Assign):
-                for x in n.targets:
-                    if isinstance(x, ast.Name) and x.id in opciones:
-                        self._textos(n.value, opciones[x.id])
-            elif isinstance(n, (ast.For, ast.comprehension)):
-                if isinstance(n.target, ast.Name) and n.target.id in opciones:
-                    self._textos(n.iter, opciones[n.target.id])
-                elif isinstance(n.target, ast.Tuple) and isinstance(n.iter, (ast.Tuple, ast.List)):
-                    for k, x in enumerate(n.target.elts):
-                        if isinstance(x, ast.Name) and x.id in opciones:
-                            for fila in n.iter.elts:
-                                if isinstance(fila, (ast.Tuple, ast.List)) and k < len(fila.elts):
-                                    self._textos(fila.elts[k], opciones[x.id])
         partes, fin = [], 0
         for (a, b), nuevo in sorted(self.cambios.items()):
             partes += [self.bytes[fin:a], nuevo.encode("utf-8")]
@@ -174,6 +168,10 @@ class _Conversion:
                         self.ajenos.add(a.asname or a.name.split(".")[0])
                     elif not a.asname:
                         self.con_modulo = True
+            elif isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) == "namedtuple":
+                for x in ast.walk(n):
+                    if isinstance(x, ast.Constant) and isinstance(x.value, str):
+                        self.propios.update(x.value.replace(",", " ").split())
             elif isinstance(n, ast.ClassDef):
                 # Lo que define una clase del script no es un comando del programa.
                 for x in ast.walk(n):
@@ -223,7 +221,7 @@ class _Conversion:
             return f.attr if f.attr in METODOS or f.attr in CLASES or f.attr in IGUALES else None
         return None
 
-    def _llamada(self, n, opciones):
+    def _llamada(self, n):
         c = self._comando(n.func)
         if c is None:
             return
@@ -234,8 +232,6 @@ class _Conversion:
         if validos:
             for v in (*n.args, *(k.value for k in n.keywords)):
                 self._textos(v, validos)
-                if isinstance(v, ast.Name):
-                    opciones[v.id] = {**opciones.get(v.id, {}), **validos}
 
     def _textos(self, nodo, validos):
         """Cambia los textos que son una opción, también dentro de una lista o un if en línea."""
@@ -278,3 +274,80 @@ class _Conversion:
         if nuevo:
             fin = n.end_col_offset - len(n.attr.encode("utf-8"))
             self._cambiar(n.end_lineno, fin, n.attr, nuevo)
+
+
+# ---- nombres anteriores al ejecutar -------------------------------------------------------------
+def argumentos_nuevos(k):
+    """Los argumentos con nombre de una llamada, con sus nombres actuales."""
+    return {ARGUMENTOS.get(n, n): v for n, v in k.items()}
+
+
+class Calidad(dict):
+    """La calidad de la malla; también se puede pedir con las claves anteriores."""
+
+    def __missing__(self, clave):
+        if clave in CALIDAD:
+            return self[CALIDAD[clave]]
+        raise KeyError(clave)
+
+
+def con_nombres_viejos(clase):
+    """Hace que una clase entienda también los métodos, argumentos y opciones de la versión 0.5."""
+    opciones = {METODOS.get(k, "__init__"): v for k, v in OPCIONES.items() if k not in CLASES or CLASES[k] == clase.__name__}
+    for nombre, f in list(vars(clase).items()):
+        if callable(f) and not isinstance(f, type) and (nombre == "__init__" or nombre[0] != "_"):
+            setattr(clase, nombre, _traducida(f, opciones.get(nombre, {})))
+
+    def __getattr__(self, nombre):
+        nuevo = METODOS.get(nombre, nombre)
+        if nuevo == nombre:
+            raise AttributeError(f"{type(self).__name__!r} object has no attribute {nombre!r}", name=nombre, obj=self)
+        return getattr(self, nuevo)
+
+    if "__getattr__" not in vars(clase):
+        clase.__getattr__ = __getattr__
+    return clase
+
+
+def _traducida(f, opciones):
+    @functools.wraps(f)
+    def metodo(*a, **k):
+        if opciones:
+            a = [opciones.get(v, v) if isinstance(v, str) else v for v in a]
+            k = {n: opciones.get(v, v) if isinstance(v, str) else v for n, v in k.items()}
+        return f(*a, **(argumentos_nuevos(k) if k else k))
+
+    return metodo
+
+
+class _ModuloViejo:
+    """Encuentra `estructural` si nadie más lo tiene: lo importan los archivos de apoyo de un script."""
+
+    @staticmethod
+    def find_spec(nombre, ruta=None, destino=None):
+        if nombre.split(".")[0] == VIEJO:
+            return importlib.machinery.ModuleSpec(nombre, _ModuloViejo, is_package=True)
+
+    @staticmethod
+    def create_module(spec):
+        return None
+
+    @staticmethod
+    def exec_module(modulo):
+        _, *resto = modulo.__name__.split(".")
+        actual = importlib.import_module(".".join(["myonx", *(MODULOS.get(x, x) for x in resto)]))
+
+        def buscar(nombre):
+            nuevo = CLASES.get(nombre, nombre)
+            for lugar in (actual, *(importlib.import_module(f"myonx.{x}") for x in ("errores", "geometria", "solidos", "termico"))):
+                if hasattr(lugar, nuevo) and not nombre.startswith("__"):
+                    return getattr(lugar, nuevo)
+            raise AttributeError(f"module {modulo.__name__!r} has no attribute {nombre!r}")
+
+        modulo.__getattr__ = buscar
+        modulo.__all__ = ["Modelo", "ModeloSolido", "Resultados", "ErrorModelo", "ErrorPrecision", "Mecanismo"]
+
+
+def admitir_importacion():
+    if _ModuloViejo not in sys.meta_path:
+        sys.meta_path.append(_ModuloViejo)

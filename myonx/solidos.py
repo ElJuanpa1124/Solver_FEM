@@ -10,6 +10,7 @@ import scipy.sparse as sp
 from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import LinearOperator, cg, splu
 
+from .conversion import con_nombres_viejos
 from .errores import ModelError, PrecisionError, MechanismError
 from .formas import FORMAS
 from .informe import Avance, informar
@@ -481,6 +482,7 @@ def principales(s):
 COMPONENTES = {"sx": 0, "sy": 1, "sz": 2, "sxy": 3, "syz": 4, "szx": 5}
 
 
+@con_nombres_viejos
 class SolidResults:
     """Displacements, reactions and stresses of a solved solid."""
 

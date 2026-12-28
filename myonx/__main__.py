@@ -9,7 +9,7 @@ import traceback
 from pathlib import Path
 
 from . import ModelError, __version__, validacion
-from .conversion import convertir
+from .conversion import admitir_importacion, convertir
 
 
 def main(argv=None):
@@ -34,6 +34,7 @@ def main(argv=None):
             return 1
         # Como hace Python: el modelo puede importar archivos de su carpeta.
         sys.path.insert(0, str(file.parent))
+        admitir_importacion()  # otros archivos suyos pueden usar los nombres de la versión 0.5
         try:
             codigo = file.read_text(encoding="utf-8-sig")
             nuevo = convertir(codigo)

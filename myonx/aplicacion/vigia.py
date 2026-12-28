@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .. import __version__
 from ..archivos import localizar
+from ..conversion import argumentos_nuevos
 from ..errores import ModelError
 from ..informe import escuchar
 from ..model import FrameModel
@@ -102,7 +103,7 @@ class Vigia:
         self.pendientes = 0
         self._originales, self._nivel, self._abierta = [], 0, False
         self._veces, self._tiempos, self._silencio = {}, {}, None
-        self._llamadas, self._leidos = 0, set()
+        self._llamadas, self.leidos = 0, set()
         # Python y este programa no cuentan entre los archivos que lee el script.
         propias = (sys.prefix, sys.base_prefix, Path(__file__).parents[1])
         self._fuera = tuple({str(Path(p).resolve()) + os.sep for p in propias})
@@ -194,6 +195,7 @@ class Vigia:
 
         @functools.wraps(original)
         def comando(modelo, *a, **k):
+            k = argumentos_nuevos(k)
             if self._nivel:
                 return original(modelo, *a, **k)
             (lugar, texto), lenta = self._donde(), nombre in LENTAS
@@ -257,7 +259,7 @@ class Vigia:
                 self.falta = True
                 raise HaceFalta  # no se escribe un archivo con resultados que faltan
         elif not ruta.startswith(self._fuera):
-            self._leidos.add(ruta)
+            self.leidos.add(ruta)
 
     def _clave(self, nombre):
         """Identifica un cálculo térmico por todo lo que el script hizo hasta él."""
@@ -268,7 +270,7 @@ class Vigia:
         self._llamadas += 1
         antes = "\n".join(self.codigo.split("\n")[:fin])
         archivos = []
-        for r in sorted(self._leidos):
+        for r in sorted(self.leidos):
             try:
                 e = os.stat(r)
                 archivos.append((r, e.st_mtime_ns, e.st_size))
@@ -364,9 +366,9 @@ class Vigia:
         return crear
 
     def _al_importar(self, original):
-        def importar(modelo, archivo, *a, **k):
-            self._leidos.add(os.path.abspath(archivo))
-            return original(modelo, archivo, *a, **k)
+        def importar(modelo, file, *a, **k):
+            self.leidos.add(os.path.abspath(file))
+            return original(modelo, file, *a, **k)
 
         return importar
 
@@ -376,7 +378,7 @@ class Vigia:
             if not isinstance(modelo, FrameModel):
                 # Las temperaturas guardadas dependen también de los archivos de propiedades.
                 valores = (v for c, v in (*enumerate(a), *k.items()) if c not in (0, "name"))
-                self._leidos.update(str(localizar(v)) for v in valores if isinstance(v, (str, Path)))
+                self.leidos.update(str(localizar(v)) for v in valores if isinstance(v, (str, Path)))
             return r
 
         return material
@@ -422,15 +424,17 @@ class Vigia:
         return mallar
 
     def _al_aplicar(self, original):
-        def aplicar(modelo, fuente, *a, **k):
-            if isinstance(fuente, Pendiente):
+        def aplicar(modelo, source, *a, **k):
+            if isinstance(source, (str, Path)):
+                self.leidos.add(str(localizar(source)))  # las temperaturas guardadas dependen de él
+            if isinstance(source, Pendiente):
                 modelo._temperatura = None
                 return None
-            if isinstance(fuente, (str, Path)) and self.modo not in ("temperaturas", "solve"):
-                localizar(fuente)  # solo comprueba que exista: un archivo grande tarda en leerse
+            if isinstance(source, (str, Path)) and self.modo not in ("temperaturas", "solve"):
+                # Basta con que exista: un archivo grande tarda en leerse.
                 modelo._temperatura = None
                 return None
-            return original(modelo, fuente, *a, **k)
+            return original(modelo, source, *a, **k)
 
         return aplicar
 

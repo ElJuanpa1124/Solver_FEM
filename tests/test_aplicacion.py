@@ -682,6 +682,46 @@ def test_material_constante_y_desde_archivo(ventana, tmp_path, monkeypatch):
     assert codigo.count("m.material(") == 1 and 'E=210e9, nu=0.3, density="rho.csv"' in codigo
 
 
+def test_no_reemplaza_un_material_sin_mostrarlo(ventana):
+    v = ventana
+    base = "from myonx import SolidModel\nm = SolidModel()\nc = m.box((0, 0, 0), (1, 1, 1))\n"
+    v._cargar(base + "m.material('steel', 210e3, nu=0.28,  # nota\n    expansion=[(20, 1e-5),  # frío\n    (90, 2e-5)])\n", None)
+    esperar(v)
+    comando(v, "Define or edit a material")
+    assert campo(v, "Young's modulus E").text() == "210e3"
+    assert campo(v, "Thermal expansion").text() == "[(20, 1e-5), (90, 2e-5)]"
+    campo(v, "Specific heat").entrada.setText("460")
+    v.comandos._agregar(), esperar(v)
+    assert 'm.material("steel", E=210e3, nu=0.28, specific_heat=460, expansion=[(20, 1e-5), (90, 2e-5)])' in v.editor.codigo()
+    # Si cambió en el script después de cargarlo, primero se muestra.
+    antes = v.editor.codigo().replace("210e3", "190e3")
+    v.editor.poner(antes)
+    v.comandos._agregar()
+    assert "already exists" in v.comandos.error.text() and v.editor.codigo() == antes
+    assert campo(v, "Young's modulus E").text() == "190e3"
+    # Uno definido en un ciclo no se puede reemplazar desde el formulario.
+    v._cargar(base + "for n, E in (('alu', 70e9), ('cu', 110e9)):\n    m.material(n, E)\n", None), esperar(v)
+    antes = v.editor.codigo()
+    v._editar_material("alu")
+    assert campo(v, "Young's modulus E").text() == ""
+    campo(v, "Young's modulus E").entrada.setText("1")
+    v.comandos._agregar()
+    assert v.editor.codigo() == antes and "edit it there" in v.comandos.error.text()
+
+
+def test_guardar_en_otra_carpeta_conserva_los_archivos(ventana, tmp_path, monkeypatch):
+    v = ventana
+    (tmp_path / "E.csv").write_text("# MYONX_PROPERTY: YOUNGS_MODULUS\n20, 200e9\n")
+    (tmp_path / "otra").mkdir()
+    ruta = tmp_path / "s.py"
+    ruta.write_text("from myonx import SolidModel\nm = SolidModel()\nc = m.box((0, 0, 0), (1, 1, 1))\nm.material('E.csv', E='E.csv')\n")
+    v.abrir(ruta), esperar(v)
+    monkeypatch.setattr("myonx.aplicacion.ventana.QFileDialog.getSaveFileName", lambda *a: (str(tmp_path / "otra" / "s.py"), ""))
+    assert v.guardar(True) and not v.editor.document().isModified()
+    v.ejecutar("geometria"), esperar(v)
+    assert v.escena["error"] is None and f'E="{(tmp_path / "E.csv").as_posix()}"' in (tmp_path / "otra" / "s.py").read_text()
+
+
 def test_carpeta_de_resultados_y_archivo_termico(ventana, tmp_path):
     v = ventana
     base = "from myonx import SolidModel\nm = SolidModel()\nc = m.box((0, 0, 0), (4, 1, 1))\nm.mesh_settings(0.6)\n"
@@ -695,7 +735,7 @@ def test_carpeta_de_resultados_y_archivo_termico(ventana, tmp_path):
     v.ejecutar("solve", "thermal"), esperar(v)
     carpeta = tmp_path / "barra_results"
     assert {p.name for p in carpeta.iterdir()} == {
-        "thermal.out", "thermal_thermal.myx", "thermal_thermal.vtk", "thermal_thermal.csv",
+        "files.json", "thermal.out", "thermal_thermal.myx", "thermal_thermal.vtk", "thermal_thermal.csv",
     }, v.mensajes.toPlainText()  # fmt: skip
     # Otro modelo de la misma pieza, con otra malla, usa ese archivo.
     v._cargar(base.replace("0.6", "0.4") + "m.material('x', 200e9, 0.3, expansion=1e-5)\n", None), esperar(v)

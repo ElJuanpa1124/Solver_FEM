@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -76,21 +78,51 @@ class _Doble:
         return getattr(self._flujo, nombre)
 
 
-def quitar_anteriores(carpeta, analisis):
-    """Borra los resultados que dejó un cálculo anterior de ese análisis. Cada uno se reconoce por su .myx."""
-    for r in Path(carpeta).glob(f"{analisis}_*.myx"):
-        if not _es_nuestro(r):
-            continue
-        for sufijo in (".vtk", ".csv", "_displacements.csv", "_reactions.csv", "_forces.csv", ".myx"):
-            r.with_name(r.stem + sufijo).unlink(missing_ok=True)
+LISTA = "files.json"  # qué archivos escribió el programa en la carpeta, por análisis
 
 
-def _es_nuestro(ruta):
+def escritos_antes(carpeta):
+    """{análisis: nombres} de los archivos que dejó el programa. Los demás son del usuario."""
     try:
-        with zipfile.ZipFile(ruta) as z:
-            return "myonx.npy" in z.namelist()
-    except (OSError, zipfile.BadZipFile):
-        return False
+        d = json.loads((Path(carpeta) / LISTA).read_text(encoding="utf-8"))
+        return {str(a): [Path(str(n)).name for n in v] for a, v in d.items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def guardar_todos(resultados, carpeta, leidos=()):
+    """Escribe los resultados de un cálculo y quita los que quedaron del anterior.
+
+    resultados: [(análisis, nombre, resultado)]. Cada archivo se termina aparte y luego reemplaza al que
+    había, así que nunca queda uno a medias. No se borra lo que el script leyó (`leidos`) ni lo que el
+    programa no escribió. Devuelve ([nombres por resultado], [nombres que no se pudieron reemplazar]).
+    """
+    carpeta = Path(carpeta)
+    lista, grupos, fallos = escritos_antes(carpeta), [], []
+    with tempfile.TemporaryDirectory(prefix="writing_", dir=carpeta, ignore_cleanup_errors=True) as t:
+        for analisis, nombre, r in resultados:
+            grupos.append(guardar(r, Path(t) / f"{analisis}_{nombre}"))
+            for n in grupos[-1]:
+                try:
+                    os.replace(Path(t) / n, carpeta / n)
+                except OSError:
+                    fallos.append(n)
+    nuevos = {}
+    for (analisis, *_), nombres in zip(resultados, grupos):
+        nuevos.setdefault(analisis, []).extend(nombres)
+    leidos = {os.path.normcase(os.path.abspath(x)) for x in leidos}
+    for analisis, nombres in nuevos.items():
+        for n in set(lista.get(analisis, ())) - set(nombres):
+            if os.path.normcase(os.path.abspath(carpeta / n)) in leidos:
+                nombres.append(n)  # sigue siendo del programa: se quita cuando el script ya no lo lea
+                continue
+            try:
+                (carpeta / n).unlink(missing_ok=True)
+            except OSError:
+                fallos.append(n)
+                nombres.append(n)
+    (carpeta / LISTA).write_text(json.dumps({**lista, **nuevos}, indent=1, ensure_ascii=False), encoding="utf-8")
+    return grupos, fallos
 
 
 def guardar(r, base):
@@ -133,8 +165,6 @@ def guardar(r, base):
 
 
 def _guardar_barras(r, base):
-    import tempfile
-
     m = r.model
     _escribir(
         base, kind=np.array("frame"), nodes=np.array(list(m.nodes.values())),

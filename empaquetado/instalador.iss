@@ -27,7 +27,7 @@ UninstallDisplayIcon={app}\Myon-X.exe
 CloseApplications=yes
 
 [Languages]
-Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
+Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "escritorio"; Description: "{cm:CreateDesktopIcon}"

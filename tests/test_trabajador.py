@@ -291,7 +291,7 @@ def test_carpeta_de_salida(tmp_path, capsys):
 
     assert resolver("", modo="mesh") and not carpeta.exists()
     assert resolver("thermal")
-    termicos = {"thermal.out", "thermal_termico.myx", "thermal_termico.vtk", "thermal_termico.csv"}
+    termicos = {"files.json", "thermal.out", "thermal_termico.myx", "thermal_termico.vtk", "thermal_termico.csv"}
     assert {p.name for p in carpeta.iterdir()} == termicos
     texto = (carpeta / "thermal.out").read_text(encoding="utf-8")
     assert "m.solve_thermal()" in texto and "Steady state:" in texto and "Temperature: 20 to 100" in texto
@@ -323,3 +323,59 @@ def test_archivos_que_lee_el_script(tmp_path):
     assert ejecutar(tmp_path / "otro.py", tmp_path / "e", "solve", None, "", None, tmp_path)
     (T,) = correr_apartado(tmp_path, codigo, "temperaturas", "structural")["resultados"]
     assert T["interpolada"] and T["campos"]["T"] == pytest.approx(100 - 20 * T["mesh"]["points"][:, 0], abs=0.3)
+
+
+def test_la_carpeta_de_salida_respeta_lo_ajeno(tmp_path, capsys, monkeypatch):
+    import os
+    import shutil
+
+    from myonx.salida import leer_termico
+
+    guion, carpeta = tmp_path / "s.py", tmp_path / "s_results"
+
+    def resolver(apartado, codigo):
+        guion.write_text(codigo, encoding="utf-8")
+        return ejecutar(guion, tmp_path / "e", "solve", None, apartado, None, carpeta)
+
+    termico = BASE + CARGAS + "m.mesh_settings(0.8)\nt = m.solve_thermal()\n"
+    assert resolver("thermal", termico)
+    # Una copia del usuario se queda, y también el archivo que el script lee.
+    shutil.copy(carpeta / "thermal_t.myx", carpeta / "thermal_t_100C.myx")
+    lee = BASE + "m.support(m.faces(x='min'))\nm.apply_temperature('s_results/thermal_t.myx', 20)\nr = m.solve()\n"
+    assert resolver("", lee) and resolver("", lee)
+    assert (carpeta / "thermal_t.myx").exists() and (carpeta / "structural_r.csv").exists()
+    # Si otro programa tiene abierto un archivo, los demás se actualizan y el mensaje dice cuál falta.
+    reemplazar = os.replace
+
+    def ocupado(a, b):
+        if str(b).endswith("thermal_t.csv"):
+            raise PermissionError(13, "in use")
+        reemplazar(a, b)
+
+    monkeypatch.setattr(os, "replace", ocupado)
+    capsys.readouterr()
+    assert resolver("thermal", termico.replace("100)", "900)"))
+    assert "is using thermal_t.csv" in capsys.readouterr().out
+    assert leer_termico(carpeta / "thermal_t.myx").T.max() == pytest.approx(900)
+    assert leer_termico(carpeta / "thermal_t_100C.myx").T.max() == pytest.approx(100)
+    assert not [p for p in carpeta.iterdir() if p.is_dir()]
+
+
+def test_temperaturas_guardadas_caducan_si_cambia_un_myx(tmp_path):
+    guion = tmp_path / "otro.py"
+
+    def fuente(T):
+        guion.write_text(BASE + CARGAS.replace("100", str(T)) + "m.mesh_settings(0.8)\nt = m.solve_thermal()\n")
+        assert ejecutar(guion, tmp_path / "e", "solve", None, "", None, tmp_path)
+
+    codigo = (
+        BASE + "m.mesh_settings(0.8)\nm.support(m.faces(x='min'))\nm.apply_temperature(source='thermal_t.myx')\nr = m.solve()\n"
+        "m.temperature(m.faces(x='min'), float(r.T.max())), m.temperature(m.faces(x='max'), 0)\nt = m.solve_thermal()\n"
+        "m.apply_temperature(t, 20)\nr2 = m.solve()\n"
+    )
+    maximos = []
+    for T in (100, 900):
+        fuente(T)
+        e = correr_apartado(tmp_path, codigo, "solve", "structural")
+        maximos.append(e["resultados"][-1]["campos"]["T"].max())
+    assert maximos == pytest.approx([100, 900])

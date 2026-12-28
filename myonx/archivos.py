@@ -44,15 +44,19 @@ class Curva:
     y: tuple[float, ...]
 
 
+def _del_programa(variables):
+    """Si un módulo es de este programa. Se ve por su nombre: en el ejecutable, su ruta no dice nada."""
+    return str(variables.get("__name__")).split(".")[0] == __package__
+
+
 def localizar(ruta):
     """Ruta completa de un archivo: junto al script que lo pide o, si no está ahí, en la carpeta de trabajo."""
     ruta = Path(ruta).expanduser()
     if ruta.is_absolute():
         candidatas = [ruta]
     else:
-        propia = str(Path(__file__).parent)
         m = sys._getframe(1)
-        while m is not None and (m.f_code.co_filename.startswith((propia, "<")) or "__file__" not in m.f_globals):
+        while m is not None and (_del_programa(m.f_globals) or "__file__" not in m.f_globals):
             m = m.f_back
         script = [Path(m.f_globals["__file__"]).resolve().parent / ruta] if m is not None else []
         candidatas = [*script, Path.cwd() / ruta]
@@ -82,6 +86,8 @@ def leer_propiedad(ruta, esperada=None):
     encabezado, puntos = {}, []
     for k, renglon in enumerate(leer_texto(ruta).splitlines(), 1):
         x = renglon.strip()
+        if re.match('"\\s*#', x):  # así guarda una hoja de cálculo un renglón que lleva comas
+            x = x.rstrip(',;').strip('"').strip()
         if not x:
             continue
         if x.startswith("#"):
