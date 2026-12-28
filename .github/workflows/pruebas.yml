@@ -78,6 +78,10 @@ jobs:
           if (-not (Test-Path "$destino/_internal/docs/guia.md")) { throw "falta la guía" }
           foreach ($r in "$destino/Estructural App.exe", "$destino/estructural.exe", $anterior) { if (Test-Path $r) { throw "queda $r" } }
           if (-not (Get-ChildItem $menu -Recurse -Filter *.lnk)) { throw "falta el acceso en el menú de inicio" }
+          # El acceso del escritorio usa el logo del repositorio, con un archivo propio.
+          $acceso = Join-Path ([Environment]::GetFolderPath("Desktop")) "Myon-X.lnk"
+          $icono = (New-Object -ComObject WScript.Shell).CreateShortcut($acceso).IconLocation -replace ",0$"
+          if ((Get-FileHash $icono).Hash -ne (Get-FileHash recursos/logo.ico).Hash) { throw "el acceso usa otro icono: $icono" }
           & "$destino/myonx.exe" ejemplos/parametric_truss.py
           $p = Start-Process "$destino/Myon-X.exe" -PassThru -Wait -ArgumentList `
             "--probar", "`"$(Resolve-Path ejemplos/pressurized_tube.py)`"", "`"$(Resolve-Path capturas)/instalado.png`""
