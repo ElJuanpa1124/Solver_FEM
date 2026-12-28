@@ -1,6 +1,6 @@
 # Myon-X
 
-<img src="recursos/portada.png" alt="Myon-X, análisis estructural y térmico" width="480">
+<img src="recursos/portada.png" alt="Myon-X, Thermomechanical structural analysis" width="480">
 
 An open code FEM static strucutral software for student and research analisis
 

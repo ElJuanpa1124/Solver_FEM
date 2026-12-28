@@ -11,6 +11,7 @@ import gmsh
 import numpy as np
 import pyvista as pv
 from PIL import Image
+from scipy.ndimage import distance_transform_edt
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 from estructural.geometria import ModeloSolido  # noqa: E402
@@ -99,17 +100,37 @@ cuadro = Image.new("RGBA", (lado, lado))
 cuadro.paste(imagen, ((lado - imagen.width) // 2, (lado - imagen.height) // 2))
 DESTINO.mkdir(exist_ok=True)
 cuadro.resize((1024, 1024), Image.LANCZOS).save(DESTINO / "logo.png")
-cuadro.save(DESTINO / "logo.ico", sizes=[(n, n) for n in (16, 24, 32, 48, 64, 128, 256)])
+
+
+def icono(n):
+    """El logo en n píxeles con un contorno blanco, para que se vea sobre un fondo oscuro."""
+    grande, borde = 8 * n, 8 * max(1.0, n / 40)
+    dentro = round(grande - 2 * borde)
+    pieza = cuadro.crop(cuadro.getbbox())
+    escala = dentro / max(pieza.size)
+    pieza = pieza.resize([round(x * escala) for x in pieza.size], Image.LANCZOS)
+    r = Image.new("RGBA", (grande, grande))
+    r.paste(pieza, ((grande - pieza.width) // 2, (grande - pieza.height) // 2))
+    lejos = distance_transform_edt(np.asarray(r)[..., 3] < 128)
+    fondo = np.full((grande, grande, 4), 255, np.uint8)
+    fondo[..., 3] = 255 * np.clip(borde - lejos, 0, 1)
+    return Image.alpha_composite(Image.fromarray(fondo), r).resize((n, n), Image.LANCZOS)
+
+
+iconos = [icono(n) for n in (256, 128, 64, 48, 32, 24, 16)]
+iconos[0].save(DESTINO / "logo.ico", sizes=[i.size for i in iconos], append_images=iconos[1:])
 
 # Portada: el logo con el nombre, para la pantalla de inicio.
 from PIL import ImageDraw, ImageFont  # noqa: E402
 
 fondo = Image.new("RGB", (1500, 840), "#ffffff")
 chico = cuadro.resize((800, 800), Image.LANCZOS)
-fondo.paste(chico, (10, 20), chico)
+fondo.paste(chico, (-55, 20), chico)
 dibujo = ImageDraw.Draw(fondo)
-# Chakra Petch, con licencia OFL 1.1 (empaquetado/fuentes/OFL.txt).
-letra = str(Path(__file__).parent / "fuentes" / "ChakraPetch-{}.ttf")
-dibujo.text((760, 270), "Myon-X", font=ImageFont.truetype(letra.format("SemiBold"), 180), fill="#101a33")
-dibujo.text((770, 540), "Análisis estructural y térmico", font=ImageFont.truetype(letra.format("Regular"), 46), fill="#4a5568")
+# Michroma, con licencia OFL 1.1 (empaquetado/fuentes/OFL.txt). Solo tiene un grosor: el nombre lleva un trazo extra.
+letra = str(Path(__file__).parent / "fuentes" / "Michroma-Regular.ttf")
+azul, gris = "#101a33", "#4a5568"
+dibujo.text((690, 390), "Myon-X", font=ImageFont.truetype(letra, 143), fill=azul, anchor="ls", stroke_width=2, stroke_fill=azul)
+for y, renglon in ((500, "Thermomechanical"), (576, "structural analysis")):
+    dibujo.text((694, y), renglon, font=ImageFont.truetype(letra, 53), fill=gris, anchor="ls")
 fondo.save(DESTINO / "portada.png", optimize=True)
