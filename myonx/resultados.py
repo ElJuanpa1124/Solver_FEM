@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from . import elements as el
+from .seccion import girar
 
 
 class FrameResults:
@@ -54,6 +55,11 @@ class FrameResults:
         if s.circular:
             flexion = np.hypot(d["My"], d["Mz"]) * s.cy / s.Iz
             return float((d["N"] / s.A - flexion).min()), float((d["N"] / s.A + flexion).max())
+        if s.contorno:
+            # El esfuerzo es lineal en la sección: sus extremos están en vértices del contorno.
+            y, z = girar(np.vstack(s.contorno), s.giro).T
+            v = d["N"][:, None] / s.A - d["Mz"][:, None] * y / s.Iz - d["My"][:, None] * z / s.Iy
+            return float(v.min()), float(v.max())
         for M, I, c, name in ((d["Mz"], s.Iz, s.cy, "cy"), (d["My"], s.Iy, s.cz, "cz")):
             if np.abs(M).max() > 1e-9 * (1 + np.abs(d["N"]).max()):
                 if c is None:

@@ -300,7 +300,7 @@ class Restricciones:
         return Q, fijo, valor
 
 
-def comprobar_apoyos(mesh, Q, fijo):
+def comprobar_apoyos(mesh, Q, fijo, uniones=None):
     """Busca movimientos de cuerpo rígido que los apoyos no impiden.
 
     Los elementos unidos por caras forman piezas rígidas. Las piezas que solo
@@ -348,6 +348,16 @@ def comprobar_apoyos(mesh, Q, fijo):
         d[:, 6 * pz[i - 1] : 6 * pz[i - 1] + 6] = f
         d[:, 6 * pz[i] : 6 * pz[i] + 6] -= f
         G += d.T @ d
+    if uniones is not None and len(uniones.de):
+        # Un nodo unido se mueve igual que la pieza a la que sigue, salvo donde lo sujeta un apoyo.
+        nodos, elemento = uniones.de.T
+        suya = np.zeros(len(mesh.nodes), int)
+        suya[node] = pz
+        F = np.einsum("nji,njk->nik", Q[nodos], filas(nodos)) * ~fijo[nodos][..., None]
+        M, a, b = np.einsum("nij,nik->njk", F, F), suya[nodos], pieza[elemento]
+        bloques = G.reshape(nc, 6, nc, 6).transpose(0, 2, 1, 3)
+        for i, j, signo in ((a, a, 1), (b, b, 1), (a, b, -1), (b, a, -1)):
+            np.add.at(bloques, (i, j), signo * M)
     w, V = np.linalg.eigh(G)
     if w[0] > 1e-13 * max(w[-1], 1e-300):
         return
@@ -358,7 +368,7 @@ def comprobar_apoyos(mesh, Q, fijo):
     nulos = int((w <= 1e-13 * max(w[-1], 1e-300)).sum())
     raise MechanismError(
         f"the supports leave {nulos} rigid body mode(s): body {body} can translate or rotate without "
-        "deforming. Add supports, or bond its faces to those of another body (bond)"
+        "deforming. Add supports, or join it to another body (bond or tie)"
     )
 
 
@@ -412,15 +422,15 @@ def _refinar(K, b, solve):
 
 
 def solve(mesh, materials, restricciones, forces, aceleracion=(0, 0, 0), formulation="enhanced", method="auto",
-             T=None, T0=0.0):
-    """Resuelve K u = f y devuelve `ResultadosSolido`."""
+             T=None, T0=0.0, uniones=None):
+    """Resuelve K u = f y devuelve `ResultadosSolido`. `uniones` ata nodos de mallas distintas (ver uniones.py)."""
     if formulation not in FORMULACIONES:
         raise ModelError(f"formulation must be one of {', '.join(FORMULACIONES)}")
     if method not in ("auto", "direct", "iterative"):
         raise ModelError('method must be "auto", "direct" or "iterative"')
     n = len(mesh.nodes)
     Q, fijo, valor = restricciones.base()
-    comprobar_apoyos(mesh, Q, fijo)
+    comprobar_apoyos(mesh, Q, fijo, uniones)
     informar(f"Stiffness: {mesh.elements} elements, {3 * n} degrees of freedom, {int(fijo.sum())} constrained")
     K, f = ensamblar(mesh, materials, formulation, aceleracion, T, T0)
     f = f + forces
@@ -428,6 +438,11 @@ def solve(mesh, materials, restricciones, forces, aceleracion=(0, 0, 0), formula
     axes = sp.bsr_matrix((Q, np.arange(n), np.arange(n + 1)), (3 * n, 3 * n)).tocsr()
     Kq = (axes.T @ K @ axes).tocsr()
     fq = axes.T @ f.ravel()
+    P, apoyado = None, fijo.ravel()
+    if uniones is not None:
+        P, quita = uniones.mecanica(Q, fijo)
+        Kq, fq = (P.T @ Kq @ P).tocsr(), P.T @ fq
+        fijo, valor = fijo | quita, np.where(quita, 0.0, valor)
     fijo, u = fijo.ravel(), valor.ravel().copy()
     # Las incógnitas fijas quedan como ecuaciones u = 0, para conservar los bloques 3x3.
     escala = K.diagonal().mean()
@@ -456,7 +471,9 @@ def solve(mesh, materials, restricciones, forces, aceleracion=(0, 0, 0), formula
             )
         informar(f"Solution ready: estimated error {error:.1e}")
         u = u + np.where(fijo, 0.0, x)
-    r = np.where(fijo, Kq @ u - fq, 0.0)
+    r = np.where(apoyado, Kq @ u - fq, 0.0)
+    if P is not None:
+        u = P @ u
     return SolidResults(
         mesh, materials, (axes @ u).reshape(-1, 3), (axes @ r).reshape(-1, 3), f, formulation, T, T0
     )

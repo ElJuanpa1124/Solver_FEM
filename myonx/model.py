@@ -10,9 +10,10 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.sparse.linalg import splu
 
-from . import elements as el
+from . import elements as el, perfiles
 from .errores import ModelError, PrecisionError, MechanismError
 from .informe import informar
+from .seccion import girar
 
 GDL = ("ux", "uy", "uz", "rx", "ry", "rz")
 FUERZAS = ("fx", "fy", "fz", "mx", "my", "mz")
@@ -45,6 +46,8 @@ class Seccion:
     cy: float | None = None
     cz: float | None = None
     circular: bool = False
+    giro: float = 0.0  # de los ejes principales respecto a los de la sección, de y hacia z
+    contorno: list = field(default_factory=list)  # lazos (y, z) desde el centroide, en los ejes de la sección
 
 
 @dataclass
@@ -152,7 +155,9 @@ class FrameModel:
         A, (c, a) = b * h, sorted((b, h))
         J = a * c**3 * (1 / 3 - 0.21 * c / a * (1 - c**4 / (12 * a**4)))
         As = 5 / 6 * A if shear else None
-        return self.section(name, A, h * b**3 / 12, b * h**3 / 12, J, As, As, h / 2, b / 2)
+        self.section(name, A, h * b**3 / 12, b * h**3 / 12, J, As, As, h / 2, b / 2)
+        self.sections[name].contorno = [perfiles.rectangulo(h, b)]
+        return name
 
     def circular_section(self, name, d, inner_d=0.0):
         """Solid circle or tube."""
@@ -163,6 +168,66 @@ class FrameModel:
         I = math.pi * (d**4 - inner_d**4) / 64
         self.section(name, A, I, I, 2 * I, cy=d / 2, cz=d / 2)
         self.sections[name].circular = True
+        self.sections[name].contorno = perfiles.tubo(d, inner_d)
+        return name
+
+    def standard_section(self, designation, name=None, units="m", shear=False):
+        """Commercial steel profile, for example "W12X26", "IPE200", "C8X11.5", "L4X4X1/4" or "HSS6X4X1/4".
+
+        `units` is the length unit of the model: "m", "cm", "mm", "in" or "ft". The depth follows the local
+        y axis and channels open toward +z. The list is in `myonx.perfiles.nombres()`. Without `name`, the
+        section is called as the profile.
+        """
+        p, circular = perfiles.propiedades(designation, units)
+        return self._perfil(name or str(designation), p, shear, circular)
+
+    def i_section(self, name, h, b, tw, tf, r=0.0, shear=False):
+        """I section: depth h, flange width b, web thickness tw, flange thickness tf and fillet radius r."""
+        return self._perfil(name, perfiles.viga_i(h, b, tw, tf, r), shear)
+
+    def channel_section(self, name, h, b, tw, tf, r=0.0, shear=False):
+        """Channel of depth h, with the flanges, of width b, toward the local +z axis."""
+        return self._perfil(name, perfiles.canal(h, b, tw, tf, r), shear)
+
+    def angle_section(self, name, h, b, t, r=0.0, shear=False):
+        """Angle with a leg h along the local +y axis and another b along +z.
+
+        It bends about its principal axes, which are inclined with respect to the legs.
+        """
+        return self._perfil(name, perfiles.angulo(h, b, t, r), shear)
+
+    def tee_section(self, name, h, b, tw, tf, r=0.0, shear=False):
+        """T section with the flange toward the local +y axis."""
+        return self._perfil(name, perfiles.te(h, b, tw, tf, r), shear)
+
+    def box_section(self, name, h, b, t, r=0.0, shear=False):
+        """Rectangular tube with wall thickness t; r is the outer radius of the corners."""
+        return self._perfil(name, perfiles.cajon(h, b, t, r), shear)
+
+    def outline_section(self, name, outline, holes=(), shear=False):
+        """Section of any shape, from the points (y, z) of its outline and of its holes.
+
+        The torsion constant and the shear areas come from a finite element solution of the section.
+        """
+        lazos = []
+        for x in (outline, *holes):
+            p = np.asarray(x, float)
+            if p.ndim != 2 or p.shape[1] != 2 or len(p) < 3 or not np.isfinite(p).all():
+                raise ModelError("each outline needs three or more points (y, z)")
+            lazos.append(p)
+        return self._perfil(name, lazos, shear)
+
+    def _perfil(self, name, p, shear, circular=False):
+        """Registra una sección con contorno; `p` son sus propiedades, o los lazos para calcularlas."""
+        if isinstance(p, list):
+            from .seccion import propiedades
+
+            p = propiedades(p)
+        ejes = np.vstack([girar(x, p.giro) for x in p.contorno])
+        cy, cz = (float(v) for v in np.abs(ejes).max(0))
+        self.section(name, p.A, p.Iy, p.Iz, p.J, *((p.Asy, p.Asz) if shear else (None, None)), cy, cz)
+        s = self.sections[name]
+        s.circular, s.giro, s.contorno = circular, p.giro, p.contorno
         return name
 
     def _sin_uso(self, name, tabla, field):
@@ -220,6 +285,10 @@ class FrameModel:
             raise ModelError(f"in a {self.kind} model, y_axis must lie in the X-Y plane")
         n = len(self.elements) + 1
         s = self.sections[section]
+        if s.giro and kind == "beam":
+            if self.kind != "space":
+                raise ModelError(f"section {section!r} has inclined principal axes and bends out of the plane: use a space model")
+            R = np.array([R[0], *girar(np.eye(2), -s.giro) @ R[1:]])
         # Un giro sin rigidez propia no se puede condensar.
         libres = tuple(g for g in libres if (s.Iy if g in (4, 10) else s.Iz) > 0)
         self.elements[n] = Elemento(

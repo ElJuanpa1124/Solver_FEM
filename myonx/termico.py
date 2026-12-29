@@ -257,9 +257,19 @@ class Problema:
         self.convecciones = []  # (matriz, vector, h, T ambiente)
         self.peliculas = []  # _Superficie: convección según la temperatura
         self.flujos = []  # (vector unitario, valor)
+        self.uniones = None  # nodos que siguen a otra malla (ver uniones.py)
+        self._union = None, None
         for b in mesh.bloques:
             if materials[b.body].conductivity is None:
                 raise ModelError("a material has no thermal conductivity")
+
+    def union(self, fijo):
+        """(P, nodos que ya no son incógnita) si hay mallas unidas; no cambia mientras no cambien los nodos fijos."""
+        if self.uniones is None:
+            return None
+        if self._union[0] is None or (self._union[0] != fijo).any():
+            self._union = fijo.copy(), self.uniones.termica(fijo)
+        return self._union[1]
 
     @property
     def ambientes(self):
@@ -299,8 +309,11 @@ class Problema:
 class _Lineal:
     """Resuelve sistemas con la misma matriz y nodos fijos."""
 
-    def __init__(self, A, fijo, rtol=1e-10):
-        self.rtol = rtol
+    def __init__(self, A, fijo, rtol=1e-10, union=None):
+        self.rtol, self.P = rtol, None
+        if union is not None:
+            self.P, quita = union
+            A, fijo = (self.P.T @ A @ self.P).tocsr(), fijo | quita
         self.fijo, self.libre = fijo, np.flatnonzero(~fijo)
         self.A = A
         if not self.libre.size:
@@ -319,6 +332,8 @@ class _Lineal:
         self.L = L
 
     def __call__(self, b, valor, T0):
+        if self.P is not None:
+            b = self.P.T @ b
         T = np.where(self.fijo, valor, 0.0)
         if self.libre.size:
             r = (b - self.A @ T)[self.libre]
@@ -327,16 +342,22 @@ class _Lineal:
             if not error <= max(1e-6, 10 * self.rtol) * max(np.linalg.norm(r), np.finfo(float).tiny):
                 raise PrecisionError("the thermal solution does not converge; check the properties and their units")
             T[self.libre] = x
-        return T
+        return T if self.P is None else self.P @ T
 
 
-def _newton(residuo, tangente, T, fijo, consejo, sistema=None):
+def _newton(residuo, tangente, T, fijo, consejo, sistema=None, union=None):
     """Busca T con residuo(T) = 0 en los nodos libres; devuelve también el último sistema.
 
     Los nodos fijos ya deben tener su temperatura en T. La matriz se reutiliza mientras el
     residuo baje rápido. Si una matriz al día no lo baja, se acorta el avance.
     """
     cero, libre = np.zeros(len(T)), ~fijo
+    if union is not None:
+        P, quita = union
+        libre, original, T = libre & ~quita, residuo, P @ np.where(quita, 0.0, T)
+
+        def residuo(T):  # la que ven las incógnitas: el calor de un nodo unido pasa al otro lado
+            return P.T @ original(T)
     if not libre.any():
         return T, sistema
     r = residuo(T)
@@ -344,7 +365,7 @@ def _newton(residuo, tangente, T, fijo, consejo, sistema=None):
     for vuelta in range(1, ITERACIONES + 1):
         reciente = sistema is None
         if reciente:
-            sistema = _Lineal(tangente(T), fijo, 1e-4)  # las iteraciones corrigen el resto
+            sistema = _Lineal(tangente(T), fijo, 1e-4, union)  # las iteraciones corrigen el resto
         d = sistema(-r, cero, cero)
         escala = max(np.ptp(T), 1e-3 * np.abs(T).max(), 1e-9)
         norma, nueva = np.linalg.norm(r[libre]), T + d
@@ -371,11 +392,14 @@ def _newton(residuo, tangente, T, fijo, consejo, sistema=None):
     raise PrecisionError(f"the temperature-dependent properties or convection do not converge; {consejo}")
 
 
-def _comprobar_sujecion(mesh, fijo, H):
+def _comprobar_sujecion(mesh, fijo, H, uniones=None):
     """En régimen permanente cada pieza necesita una temperatura fija o convección."""
     n = len(mesh.nodes)
     filas = np.concatenate([np.repeat(b.con[:, 0], b.con.shape[1]) for b in mesh.bloques])
     cols = np.concatenate([b.con.ravel() for b in mesh.bloques])
+    if uniones is not None:
+        primeros = np.concatenate([b.con[:, 0] for b in mesh.bloques])
+        filas, cols = np.r_[filas, uniones.de[:, 0]], np.r_[cols, primeros[uniones.de[:, 1]]]
     nc, pieza = connected_components(sp.coo_matrix((np.ones(len(filas)), (filas, cols)), (n, n)), False)
     sujeta = np.zeros(nc, bool)
     sujeta[pieza[fijo | (H.diagonal() > 0)]] = True
@@ -388,6 +412,11 @@ def _comprobar_sujecion(mesh, fijo, H):
         )
 
 
+def _reunir(union, r):
+    """El calor de cada nodo unido, en los nodos a los que sigue."""
+    return r if union is None else union[0].T @ r
+
+
 def permanente(pr: Problema):
     fijo, valor, H, f, _ = pr.at()
     pel = _Peliculas(pr)
@@ -395,7 +424,8 @@ def permanente(pr: Problema):
         f0, H0 = f + pel.carga_inicial(len(f)), H + pel.matriz_inicial()
     else:
         f0, H0 = f, H
-    _comprobar_sujecion(pr.mesh, fijo, H0)
+    _comprobar_sujecion(pr.mesh, fijo, H0, pr.uniones)
+    union = pr.union(fijo)
     n = len(pr.mesh.nodes)
     # Empieza en la media de las temperaturas conocidas.
     conocidas = [*valor[fijo], *(Ta() for Ta in pr.ambientes)]
@@ -403,7 +433,7 @@ def permanente(pr: Problema):
 
     informar(f"Steady state: {pr.mesh.elements} elements, {n} degrees of freedom, {int(fijo.sum())} prescribed")
     red = _Red(pr.mesh, pr.materials)
-    T = _Lineal(red.conduccion(T) + H0, fijo)(f0, valor, T)
+    T = _Lineal(red.conduccion(T) + H0, fijo, union=union)(f0, valor, T)
     if not pr.lineal:
         informar("Properties or convection depend on temperature: iterating")
         consejo = "one of them changes too abruptly with temperature: smooth its table"
@@ -414,7 +444,9 @@ def permanente(pr: Problema):
                 K = red.conduccion(T) + H
                 return K + pel.matriz(T, parte) if pr.peliculas else K
 
-            return _newton(lambda T: red.heat_flow(T) + H @ T + pel.heat_flow(T, parte) - f, tangente, T, fijo, consejo)[0]
+            return _newton(
+                lambda T: red.heat_flow(T) + H @ T + pel.heat_flow(T, parte) - f, tangente, T, fijo, consejo, union=union
+            )[0]
 
         inicio = T
         try:
@@ -428,7 +460,7 @@ def permanente(pr: Problema):
             for parte in (*0.4 ** np.arange(12), 0.0):
                 T = solve(T, parte)
         pel.revisar(T)
-    r = np.where(fijo, red.heat_flow(T) + H @ T + pel.heat_flow(T) - f, 0.0)
+    r = np.where(fijo, _reunir(union, red.heat_flow(T) + H @ T + pel.heat_flow(T) - f), 0.0)
     return ThermalResults(pr, np.array([0.0]), T[None], r[None], False)
 
 
@@ -462,14 +494,14 @@ def transitorio(pr: Problema, initial, duration, steps, method="euler", save_eve
 
     for i in range(1, steps + 1):
         fijo, valor, H, f, nueva = pr.at(times[i - 1], times[i])
-        T0 = T
+        T0, union = T, pr.union(fijo)
         pel = _Peliculas(pr, times[i - 1], times[i])
         load = f - (1 - th) * (red.heat_flow(T0) + H @ T0 + pel.heat_flow(T0)) if th < 1 else f
         if nueva != clave:  # la matriz anterior solo sirve si no cambia h
             sistema, clave = None, nueva
 
         if lineal:
-            sistema = sistema or _Lineal(C / dt + th * (K + H), fijo)
+            sistema = sistema or _Lineal(C / dt + th * (K + H), fijo, union=union)
             T = sistema(C @ T0 / dt + load, valor, T0)
         else:
 
@@ -486,6 +518,7 @@ def transitorio(pr: Problema, initial, duration, steps, method="euler", save_eve
                 fijo,
                 consejo,
                 sistema,
+                union,
             )
         pel.revisar(T)
         limites.revisar(T, times[i - 1], times[i])
@@ -497,7 +530,7 @@ def transitorio(pr: Problema, initial, duration, steps, method="euler", save_eve
         if i % save_every == 0 or i == steps:
             # Calor medio del paso que entra por los nodos de temperatura fija.
             r = red.almacenado(T0, T) / dt + th * (red.heat_flow(T) + H @ T + pel.heat_flow(T)) - load
-            guardados[i] = (T.copy(), np.where(fijo, r, 0.0))
+            guardados[i] = (T.copy(), np.where(fijo, _reunir(union, r), 0.0))
     order = sorted(guardados)
     r = ThermalResults(
         pr, times[order], np.array([guardados[i][0] for i in order]), np.array([guardados[i][1] for i in order]), True

@@ -35,6 +35,8 @@ class Finding:
     lines: tuple = ()  # aristas de `surfaces` que lo señalan
     closes: int = 0  # cuántos sólidos se cierran al coser esas superficies
     tolerance: float = 0.0  # la que hace falta para coserlas
+    point: tuple = ()  # lugar de un punto de soldadura, o uno dentro de una cavidad
+    drawing: tuple = ()  # (puntos, triángulos) de lo que no es una cara del modelo
 
     def __repr__(self):
         return f"<{self.kind}: {self.text}>"
@@ -258,6 +260,45 @@ class Revision:
                 hallados.append((a, b, d, caras, self._menores(frente or pares)))
         return self.juntar(hallados, "gap", lambda v: f"gap {v:.4g}", min)
 
+    def enfrentadas(self, a, b, mayor):
+        """Parejas de caras de dos cuerpos que se tocan, o que están frente a frente a no más de esa distancia."""
+        return [x for v in sorted(a.ids) for w in sorted(b.ids) if v != w for x in self._frente(v, w, mayor)]
+
+    def _frente(self, v, w, mayor):
+        r = []
+        if _cerca(self.cajas[v], self.cajas[w], mayor):
+            en_v = set(caras_de(v))
+            for f, g in self._caras_cercanas(v, w, mayor + CERO):
+                f, g = (f, g) if f in en_v else (g, f)
+                if self._de_frente(f, g, mayor + CERO):
+                    r.append((f, g))
+        return r
+
+    def _de_frente(self, f, g, mayor):
+        """Si las dos caras miran una hacia la otra y alguna parte de ellas está a menos de esa distancia."""
+        d, vector = distancia((2, f), (2, g))
+        if d > mayor:
+            return False
+        tipo, o = gmsh.model.getType, gmsh.model
+        if tipo(2, f) == tipo(2, g) == "Plane":
+            nf, ng = (np.array(o.getNormal(i, [0.5, 0.5])) for i in (f, g))
+            if np.linalg.norm(np.cross(nf, ng)) > 1e-3:
+                return False
+            # Lo que las separa en la dirección de su normal; de lado pueden no estar encimadas.
+            separa = (np.array(gmsh.model.occ.getCenterOfMass(2, g)) - np.array(gmsh.model.occ.getCenterOfMass(2, f))) @ nf
+            return abs(separa) <= mayor and _comun(2, f, g, mover=-separa * nf) > self._minima(f, g)
+        for a, b in ((f, g), (g, f)):
+            for x in _sobre(a):
+                cerca = np.array(o.getClosestPoint(2, b, x)[0])
+                h = cerca - x
+                lejos = np.linalg.norm(h)
+                if lejos > mayor or not o.isInside(2, b, cerca):
+                    continue
+                n = [np.array(o.getNormal(i, o.getParametrization(2, i, p))) for i, p in ((a, x), (b, cerca))]
+                if abs(n[0] @ n[1]) > 0.9 and (lejos <= CERO or abs(h @ n[0]) > 0.9 * lejos):
+                    return True
+        return False
+
     def uniones(self, bodies):
         ids = self.cuerpos(bodies)
         hallados = []
@@ -265,6 +306,134 @@ class Revision:
             if self.de[a] is not self.de[b]:
                 hallados.append((a, b, gmsh.model.occ.getMass(2, f), {f}))
         return self.juntar(hallados, "connection", lambda v: f"bonded area {v:.4g}")
+
+    # ---- volumen interior ----
+    def _formas(self):
+        """{volumen: sólido de OCP}"""
+        from . import reparacion
+
+        todo = reparacion.desde_gmsh()
+        return {v: reparacion.Pieza(v, todo).solido for v in sorted(self.de)}
+
+    def huecos(self, bodies):
+        """[(volúmenes que lo encierran, `Cavidad`)]: los de cada cuerpo y los que cierran varios juntos."""
+        from . import cavidades
+
+        ids = sorted(self.cuerpos(bodies))
+        self.solidos = self._formas()
+        salida = [((v,), c) for v in ids for c in cavidades.buscar(self.solidos[v])]
+        # Los grupos de cuerpos que se tocan.
+        grupos = [{v} for v in ids]
+        for a, b in itertools.combinations(ids, 2):
+            if _cerca(self.cajas[a], self.cajas[b], CERO) and distancia((3, a), (3, b))[0] <= CERO:
+                juntos = [g for g in grupos if a in g or b in g]
+                grupos = [g for g in grupos if g not in juntos] + [set().union(*juntos)]
+        for g in grupos:
+            if len(g) < 2:
+                continue
+            try:
+                fundidos = cavidades.fundir([self.solidos[v] for v in sorted(g)])
+            except Exception:  # OpenCASCADE no pudo unirlos
+                continue
+            for s in fundidos:
+                for c in cavidades.buscar(s):
+                    if not any(
+                        math.isclose(c.volumen, x.volumen, rel_tol=1e-6) and np.linalg.norm(c.centro - x.centro) <= self.tol for _, x in salida
+                    ):
+                        salida.append((tuple(sorted(g)), c))
+        return salida
+
+    def adentro(self, hueco):
+        """Los sólidos que ocupan parte de un hueco."""
+        from . import cavidades, reparacion
+
+        r = []
+        for s in self.solidos.values():
+            v = sum(reparacion.volumen(x) for x in cavidades.comun(hueco.solido, s))
+            if v > 1e-6 * min(hueco.volumen, reparacion.volumen(s)):
+                r.append(s)
+        return r
+
+    def cavidades(self, bodies):
+        from . import cavidades, reparacion
+
+        salida = []
+        for ids, c in sorted(self.huecos(bodies), key=lambda x: -x[1].volumen):
+            ocupado = sum(reparacion.volumen(x) for s in self.adentro(c) for x in cavidades.comun(c.solido, s))
+            if ocupado > (1 - 1e-6) * c.volumen:
+                continue  # ya hay un cuerpo que lo llena
+            cs = tuple(dict.fromkeys(self.de[v] for v in ids))
+            quienes = cs[0].name if len(cs) == 1 else f"{len(cs)} bodies"
+            como = "closed void" if not c.bocas else f"{c.bocas} opening{'s' * (c.bocas > 1)}"
+            texto = f"{quienes}: volume {c.volumen - ocupado:.4g}, {como}"
+            punto = tuple(float(f"{v:.6g}") + 0.0 for v in c.punto)
+            salida.append(Finding("cavity", cs, None, c.volumen, texto, point=punto, drawing=cavidades.dibujar(c.solido, self.talla)))
+        return salida
+
+    # ---- uniones --------
+    def por_unir(self, bodies, mayor):
+        ya = {frozenset(id(x) for x in u[:2]) for u in self.m._uniones}
+        hallados = []
+        for a, b in self.pares(bodies, mayor):
+            if frozenset((id(self.de[a]), id(self.de[b]))) in ya:
+                continue
+            pares = self._frente(a, b, mayor)
+            if pares:
+                d = distancia((3, a), (3, b))[0]
+                hallados.append((a, b, 0.0 if d <= CERO else d, {i for p in pares for i in p}, self._menores(pares)))
+        return self.juntar(hallados, "tie", lambda v: f"gap {v:.4g}" if v else "in contact", min)
+
+    def puntos_de_soldadura(self, bodies, diametro, paso, borde, mayor):
+        from . import soldadura
+
+        salida, hechos = [], set()
+        for a, b in self.pares(bodies, mayor):
+            for f, g in self._frente(a, b, mayor):
+                if not (soldadura.plano(f) and soldadura.plano(g)):
+                    continue
+                n = soldadura.plano(f)[1]
+                for p in soldadura.repartir(f, g, diametro, paso, borde):
+                    lugar = tuple(float(f"{v:.6g}") + 0.0 for v in p)
+                    if (a, b, lugar) in hechos:
+                        continue
+                    hechos.add((a, b, lugar))
+                    k = self.de[a], self.de[b]
+                    texto = f"{k[0].name} and {k[1].name}: spot at ({', '.join(f'{v:.4g}' for v in lugar)})"
+                    salida.append(Finding("spot weld", k, None, diametro, texto, point=lugar, drawing=soldadura.disco(p, n, diametro)))
+        return salida
+
+    def cordones(self, bodies, mayor):
+        from . import soldadura
+
+        salida = []
+        for a, b in self.pares(bodies, mayor):
+            caras = {v: set(caras_de(v)) for v in (a, b)}
+            for v, r in soldadura.rincones(caras, a, b, self._frente(a, b, mayor), mayor + CERO):
+                k = (self.de[a], self.de[b]) if v == a else (self.de[b], self.de[a])
+                largo = gmsh.model.occ.getMass(1, r.arista)
+                falla = "" if gmsh.model.getType(1, r.arista) in ("Line", "Circle") else "a bead follows only straight or circular edges"
+                texto = f"{k[0].name} on {k[1].name}: length {largo:.4g}"
+                salida.append(Finding("weld", k, None, largo, texto, edges=self.caras({r.arista}, k[:1], 1), problem=falla))
+        return salida
+
+    # ---- vigas ----------
+    def vigas(self, bodies):
+        """Cuerpos rectos de sección constante, al menos tres veces más largos que anchos."""
+        from . import vigas
+
+        salida = []
+        for c in self.vivos if not bodies else self.m._lista(bodies):
+            if len(c.ids) != 1:
+                continue
+            (v,) = c.ids
+            t = vigas.tramo(v, calcular=False)
+            if t is None or t.largo < 3 * t.ancho:
+                continue
+            sin = v not in self.m._material_de and len(self.m.materials) != 1
+            texto = f"{c.name}: length {t.largo:.4g}, section area {t.propiedades.A:.4g}"
+            falla = "assign a material to it first" if sin else ""
+            salida.append(Finding("beam", (c,), self.caras(caras_de(v), (c,)), t.largo, texto, problem=falla))
+        return salida
 
     # ---- agujeros ---------------------------------------------------------------------
     def agujeros(self, bodies, mayor):

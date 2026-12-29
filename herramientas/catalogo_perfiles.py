@@ -1,0 +1,104 @@
+"""Genera myonx/perfiles.csv con las medidas de los perfiles comerciales.
+
+    python herramientas/catalogo_perfiles.py <carpeta de steelpy> <carpeta de structuralcodes>
+
+Las medidas y propiedades americanas son las de la base de datos de perfiles de AISC 16.0, tomadas de los CSV de
+steelpy 1.1.1; las medidas europeas, de structuralcodes 0.8.0. Los dos paquetes tienen licencia Apache 2.0. De los
+perfiles europeos y de lo que AISC no tabula, las propiedades se calculan aquí con myonx.seccion.
+"""
+
+import ast
+import csv
+import math
+import re
+import sys
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+from myonx import perfiles, seccion
+
+PULGADA = 25.4
+
+
+def _nombre(archivo, n):
+    n = n.replace("_", ".") if archivo in ("W", "S", "HP", "C", "MC", "HSS_R") else re.sub(
+        r"(\d+)_(\d+)_(\d+)", r"\1-\2/\3", n)
+    n = re.sub(r"(\d+)_(\d+)", r"\1/\2", n)
+    return re.sub(r"(\.\d*?)0+(?=X|$)", r"\1", n).replace(".X", "X").rstrip(".") if archivo == "HSS_R" else n
+
+
+def americanos(carpeta):
+    for archivo, familia in (("W", "W"), ("S", "S"), ("HP", "HP"), ("C", "C"), ("MC", "MC"), ("L", "L"), ("HSS", "HSS"),
+                             ("HSS_R", "HSSR"), ("PIPE", "PIPE")):  # fmt: skip
+        with open(carpeta / f"{archivo}_shapes.csv", newline="", encoding="utf-8") as a:
+            for r in csv.DictReader(a):
+                def v(k, n=1, r=r):
+                    return float(r[k]) * PULGADA**n
+
+                tabla = {"A": v("area", 2), "J": v("J", 4), "Iz": v("Ix", 4), "Iy": v("Iy", 4)}
+                if familia in ("W", "HP"):
+                    forma, m = "I", (v("d"), v("bf"), v("tw"), v("tf"), v("k") - v("tf"))
+                elif familia == "S":
+                    s, a, b, t = 1 / 6, math.atan(1 / 6), v("bf"), v("tw")
+                    raiz = v("tf") + s * (b / 4 - t / 2)
+                    radio = (v("k") - raiz) / math.tan(math.pi / 4 - a / 2)
+                    forma, m = "I", (v("d"), b, t, v("tf"), max(radio, 0), s)
+                elif familia in ("C", "MC"):
+                    s, b, t = 1 / 6 if familia == "C" else 1 / 12, v("bf"), v("tw")  # la de los MC varía; es un valor medio
+                    u = (b - t) / 2
+                    radio = (v("k") - v("tf") - s * u) / math.tan(math.pi / 4 - math.atan(s) / 2)
+                    forma, m = "C", (v("d"), b, t, v("tf"), max(radio, 0), s, 0.0, u)
+                elif familia == "L":
+                    forma, m = "L", (max(v("d"), v("b")), min(v("d"), v("b")), v("t"), max(v("k") - v("t"), 0))
+                    menor = v("Iz", 4)
+                    tabla["Iz"], tabla["Iy"] = tabla["Iz"] + tabla["Iy"] - menor, menor
+                elif familia == "HSS":
+                    forma, m = "B", (v("Ht"), v("B"), v("tdes"), 2 * v("tdes"))
+                else:
+                    forma, m = "O", (v("OD"), v("OD") - 2 * v("tdes"))
+                yield _nombre(archivo, r["shape"]), familia, forma, m, tabla
+
+
+def europeos(carpeta):
+    for familia, archivo in (("IPE", "ipe"), ("HE", "he"), ("IPN", "ipn"), ("UPE", "upe"), ("UPN", "upn"), ("LE", "l"), ("LI", "li")):
+        # Se lee la tabla sin importar el paquete, que pide otras bibliotecas.
+        arbol = ast.parse((carpeta / f"structuralcodes/geometry/profiles/_{archivo}.py").read_text(encoding="utf-8"))
+        tablas = (n.value for n in ast.walk(arbol) if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "parameters")
+        for n, d in ast.literal_eval(next(tablas)).items():
+            if familia in ("IPE", "HE"):
+                forma, m = "I", (d["h"], d["b"], d["tw"], d["tf"], d["r"])
+            elif familia == "IPN":
+                forma, m = "I", (d["h"], d["b"], d["tw"], d["tf"], d["r1"], 0.14, d["r2"])
+            elif familia == "UPE":
+                forma, m = "C", (d["h"], d["b"], d["tw"], d["tf"], d["r"])
+            elif familia == "UPN":
+                s, u = (0.05, (d["b"] - d["tw"]) / 2) if d["h"] > 300 else (0.08, d["b"] / 2)
+                forma, m = "C", (d["h"], d["b"], d["tw"], d["tf"], d["r1"], s, d["r2"], u)
+            else:
+                forma, m = "L", (d["h"], d["b"], d["t"], d["r1"], d["r2"])
+            yield n, n[:3] if familia == "HE" else familia, forma, m, {}
+
+
+def calcular(x):
+    n, familia, forma, m, tabla = x
+    m = tuple(float(f"{v:.6g}") for v in m)
+    p = seccion.propiedades(perfiles.FORMA[forma](*m))
+    v = {k: getattr(p, k) for k in ("A", "Iy", "Iz", "J", "Asy", "Asz", "giro")}
+    dif = {k: v[k] / t - 1 for k, t in tabla.items()}
+    v.update(tabla)
+    return n, familia, forma, " ".join(f"{a:g}" for a in m), v, dif
+
+
+if __name__ == "__main__":
+    lista = [*americanos(Path(sys.argv[1]) / "shape files"), *europeos(Path(sys.argv[2]))]
+    peores = {}
+    with ProcessPoolExecutor() as ex, open(Path(perfiles.__file__).with_name("perfiles.csv"), "w", encoding="ascii", newline="\n") as a:
+        a.write("# Standard profiles, in mm. Generated by herramientas/catalogo_perfiles.py. American: AISC Shapes Database 16.0.\n")
+        a.write("name,family,shape,dimensions,A,Iy,Iz,J,Asy,Asz,giro\n")
+        for n, familia, forma, m, v, dif in ex.map(calcular, lista, chunksize=8):
+            a.write(f"{n},{familia},{forma},{m}," + ",".join(f"{v[k]:.6g}" for k in ("A", "Iy", "Iz", "J", "Asy", "Asz", "giro")) + "\n")
+            for k, d in dif.items():
+                peores.setdefault((familia, k), []).append((d, n))
+    for (familia, k), d in peores.items():
+        d.sort(key=lambda x: abs(x[0]))
+        print(f"{familia:5} {k:3} median {100 * d[len(d) // 2][0]:6.2f}%  worst " + ", ".join(f"{n} {100 * x:.1f}%" for x, n in d[-3:]))
