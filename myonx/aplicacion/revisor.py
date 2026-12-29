@@ -50,7 +50,7 @@ def _coser(elegidos, m, libre):
             lineas.append((h["cierra"], f"{m}.stitch({h['superficies']}{caras})"))
     for s, hs in rendijas.items():
         caras = sorted({k for h in hs for k in h["piezas"]})
-        lineas.append((True, f"{m}.stitch({s}, {caras}, tolerance={1.05 * max(h['valor'] for h in hs):.3g})"))
+        lineas.append((True, f"{m}.stitch({s}, {caras}, tolerance={max(h['tolerancia'] for h in hs):.3g})"))
     nombre = libre("solid")
     # Si algo cierra, el sólido queda en una variable para poder usarlo después.
     salida, n = [], 0

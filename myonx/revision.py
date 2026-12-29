@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import time
 from dataclasses import dataclass
 
 import gmsh
@@ -32,7 +33,8 @@ class Finding:
     surfaces: object = None  # superficies importadas (Surfaces) a las que pertenece
     pieces: tuple = ()  # posiciones de sus caras en `surfaces`
     lines: tuple = ()  # aristas de `surfaces` que lo señalan
-    closes: bool = False  # si al coser esas superficies se cierra un sólido
+    closes: int = 0  # cuántos sólidos se cierran al coser esas superficies
+    tolerance: float = 0.0  # la que hace falta para coserlas
 
     def __repr__(self):
         return f"<{self.kind}: {self.text}>"
@@ -396,7 +398,14 @@ class Revision:
         ids = sorted(self.cuerpos(bodies))
         if not ids:
             return []
-        forma, salida = reparacion.desde_gmsh(), []
+        forma, salida, inicio = reparacion.desde_gmsh(), [], time.monotonic()
+
+        def falla_al_corregir(s, formas):
+            try:
+                return corregir(s, formas) is None
+            except Exception:  # un error de OpenCASCADE en un detalle no debe esconder los demás
+                return True
+
         partidos = {i for p in self.pegados for i in p}
         for v in ids:
             c, p = self.de[v], reparacion.Pieza(v, forma)
@@ -404,7 +413,7 @@ class Revision:
                 falla = ""
                 if v in partidos or len(c.ids) != 1:
                     falla = "fix it before splitting or bonding the body"
-                elif k < 100 and corregir(p.solido, formas) is None:
+                elif k < 100 and time.monotonic() - inicio < PRUEBAS and falla_al_corregir(p.solido, formas):
                     falla = "it cannot be fixed on its own, because of the shape around it"
                 sel = self.caras(p.ids(formas, dim), (c,), dim)
                 salida.append(Finding(
@@ -421,9 +430,12 @@ class Revision:
         from . import reparacion as r
 
         def medir(s, p):
-            return [([e], x) for e, x in r.cortas(s, self.chico(p, mayor))]
+            return r.cortas_juntas(s, self.chico(p, mayor))
 
-        return self.detalles(bodies, "short edge", medir, lambda x, n: f"edge of length {x:.4g}", r.colapsar_aristas)
+        def texto(x, n):
+            return f"edge of length {x:.4g}" if n == 1 else f"{n} edges at the ends of a sliver, length {x:.4g}"
+
+        return self.detalles(bodies, "short edge", medir, texto, r.colapsar_aristas)
 
     def caras_chicas(self, bodies, mayor):
         from . import reparacion as r
@@ -472,7 +484,7 @@ class Revision:
         from . import reparacion as r
 
         def medir(s, p):
-            return [(fs, a) for fs, a in r.suaves(s, angulo) if not r.misma_superficie(s, fs)]
+            return r.suaves(s, angulo)
 
         def corregir(s, fs):
             return r.unir_caras(s, fs, DESVIO * self.talla)
@@ -480,6 +492,7 @@ class Revision:
         return self.detalles(bodies, "smooth faces", medir, lambda x, n: f"two faces that meet at {x:.3g} degrees", corregir, 2)
 
 
+PRUEBAS = 15  # segundos que una búsqueda dedica a probar si cada detalle se puede corregir
 DESVIO = 0.005  # cuánto puede separarse de las originales una cara que reemplaza a varias, respecto al tamaño del modelo
 
 
@@ -500,17 +513,18 @@ class Sueltas:
 
         salida = []
         for s, ks, caras in self._cada_una():
-            dobles = {j for _, j in r.repetidas(caras, s.tolerance)}
             antes = {frozenset(g) for g in s.groups()}
-            for mapa, solido, abiertos in r.coser(caras, tolerancia or s.tolerance):
+            for mapa, solidos, abiertos in r.coser(caras, tolerancia or s.tolerance):
                 suyas = tuple(ks[k] for k in mapa)
-                if solido is None and (len(suyas) == 1 or frozenset(suyas) in antes):
+                if not solidos and (len(suyas) == 1 or frozenset(suyas) in antes):
                     continue
                 n = f"{len(suyas)} face{'s' * (len(suyas) > 1)}"
-                texto = f"{s.name}: {n} that close a solid" if solido else f"{s.name}: {n} that join, with {len(abiertos)} open edges"
-                falla = "it has duplicate faces; remove them first" if dobles & set(mapa) else ""
-                salida.append(Finding("stitch", (), None, len(suyas), texto, problem=falla, surfaces=s, pieces=suyas,
-                                      closes=solido is not None))  # fmt: skip
+                que = f"that join, with {len(abiertos)} open edges"
+                if solidos:
+                    que = "that close a solid" if len(solidos) == 1 else f"that close {len(solidos)} solids"
+                falla = "" if solidos or abiertos else "its faces cross or overlap, and do not enclose a volume"
+                salida.append(Finding("stitch", (), None, len(suyas), f"{s.name}: {n} {que}", problem=falla, surfaces=s,
+                                      pieces=suyas, closes=len(solidos)))  # fmt: skip
         return salida
 
     def rendijas(self, mayor):
@@ -518,9 +532,9 @@ class Sueltas:
 
         salida = []
         for s, ks, caras in self._cada_una():
-            for a, b, d, aristas in r.rendijas(caras, s.tolerance, 0.01 * s.size if mayor is None else mayor):
+            for a, b, d, aristas, t in r.rendijas(caras, s.tolerance, 0.01 * s.size if mayor is None else mayor):
                 salida.append(Finding("surface gap", (), None, d, f"{s.name}: gap {d:.4g} between two faces", surfaces=s,
-                                      pieces=tuple(dict.fromkeys((ks[a], ks[b]))), lines=tuple(aristas)))  # fmt: skip
+                                      pieces=tuple(dict.fromkeys((ks[a], ks[b]))), lines=tuple(aristas), tolerance=1.05 * t))  # fmt: skip
         return salida
 
     def repetidas(self):

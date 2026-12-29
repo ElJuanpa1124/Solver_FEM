@@ -172,6 +172,7 @@ class SolidModel:
     join them with `bond` (each keeps its material) or `unite`.
     """
 
+    _con_unidad = False  # si ya se importó un archivo pidiendo una unidad
     _guardadas = None  # mallas de corridas anteriores: un objeto con leer(clave) y guardar(clave, dato)
 
     def __init__(self, name="model"):
@@ -324,7 +325,9 @@ class SolidModel:
             raise ModelError(f"file not found: {file}")
         self._activar()
         o, antes = gmsh.model.occ, set(gmsh.model.occ.getEntities())
-        gmsh.option.setString("Geometry.OCCTargetUnit", unit or "")
+        # Sin pedir unidad, OpenCASCADE conservaría la que se pidió para otro archivo.
+        gmsh.option.setString("Geometry.OCCTargetUnit", unit or ("MM" if SolidModel._con_unidad else ""))
+        SolidModel._con_unidad = SolidModel._con_unidad or bool(unit)
         try:
             ids = [t for d, t in o.importShapes(str(ruta), highestDimOnly=False) if d == 3]
             o.synchronize()
@@ -722,7 +725,7 @@ class SolidModel:
         return Revision(self).caras_danadas(bodies)
 
     def find_smooth_faces(self, *bodies, max_angle=5):
-        """Pairs of neighboring faces that meet at less than `max_angle` degrees. Fix: `merge_faces`."""
+        """Pairs of neighboring faces that meet at less than `max_angle` degrees, without counting fillets. Fix: `merge_faces`."""
         return Revision(self).caras_suaves(bodies, _positivo("max_angle", max_angle))
 
     def find_stitches(self, tolerance=None):
@@ -798,9 +801,16 @@ class SolidModel:
         formas = pieza.formas(self._ids(sel, dim), dim)
         if not formas:
             raise ModelError(f"the {que} do not belong to the body")
-        s = op(reparacion)(pieza.solido, formas)
+        try:
+            s = op(reparacion)(pieza.solido, formas)
+        except ModelError:
+            raise
+        except Exception:  # OpenCASCADE no pudo con esa forma
+            s = None
+        if s is not None and not reparacion.se_malla(s) and reparacion.se_malla(pieza.solido):
+            s = None
         if s is None:
-            raise ModelError(f"{nombre} could not fix these {que} without damaging the body. Try with fewer of them")
+            raise ModelError(f"{nombre} could not fix these {que} without damaging the body. Select them in another combination")
         nuevo = self._traer(s)
         gmsh.model.occ.remove([(3, viejo)], recursive=True)
         self._reemplazar({viejo: [nuevo]})
@@ -843,14 +853,16 @@ class SolidModel:
             if libres >= len(reparacion.libres([surfaces.pieces[k] for k in ks])):
                 raise ModelError(f"no edges of {surfaces.name} coincide within {tol:.3g}. Look for gaps with find_surface_gaps")
         nuevos = []
-        for mapa, solido, _ in hechos:
-            if solido is not None:
-                nuevos.append(self._registrar([self._traer(solido)], surfaces.name))
+        for mapa, cerrados, _ in hechos:
+            for s in cerrados:
+                nuevos.append(self._registrar([self._traer(s)], surfaces.name))
+                if not reparacion.se_malla(s):
+                    informar(f"{nuevos[-1].name} cannot be meshed yet. Look for short edges, inexact edges and small faces in it")
             for k, f in mapa.items():
-                if solido is None:
-                    surfaces.pieces[ks[k]] = f
-                else:
+                if cerrados:
                     del surfaces.pieces[ks[k]]
+                else:
+                    surfaces.pieces[ks[k]] = f
         return nuevos
 
     def remove_surfaces(self, surfaces, faces=None):

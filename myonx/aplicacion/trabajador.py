@@ -175,7 +175,7 @@ def _suelto(h, escrito):
     return {
         "clase": h.kind, "valor": h.value, "texto": h.text, "cuerpos": [], "volumenes": [], "igual": False, "problema": h.problem,
         "ids": [(1, aristas[e]) for e in h.lines] or [(2, caras[k]) for k in h.pieces], "caras": [],
-        "superficies": escrito, "piezas": list(h.pieces), "todas": set(h.pieces) == set(h.surfaces.pieces), "cierra": h.closes,
+        "superficies": escrito, "piezas": list(h.pieces), "todas": set(h.pieces) == set(h.surfaces.pieces), "cierra": h.closes > 0, "tolerancia": h.tolerance,
     }  # fmt: skip
 
 

@@ -14,6 +14,7 @@ import gmsh
 import numpy as np
 
 try:
+    from OCP.BOPAlgo import BOPAlgo_MakerVolume
     from OCP.BRep import BRep_Builder, BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
     from OCP.BRepBuilderAPI import (
@@ -24,7 +25,10 @@ try:
         BRepBuilderAPI_MakeWire,
         BRepBuilderAPI_Sewing,
     )
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
     from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
     from OCP.BRepGProp import BRepGProp
     from OCP.BRepLib import BRepLib
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
@@ -38,10 +42,10 @@ try:
     from OCP.ShapeFix import ShapeFix_Face, ShapeFix_Shape, ShapeFix_Solid
     from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
     from OCP.collections import Array1_gp_Pnt
-    from OCP.TopAbs import TopAbs_Orientation, TopAbs_ShapeEnum
+    from OCP.TopAbs import TopAbs_Orientation, TopAbs_ShapeEnum, TopAbs_State
     from OCP.TopExp import TopExp, TopExp_Explorer
     from OCP.TopLoc import TopLoc_Location
-    from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Shape
+    from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Shape, TopoDS_Shell
 except ImportError as e:  # pragma: no cover
     raise ImportError(f"the repair tools need the package cadquery-ocp-novtk: {e}") from None
 
@@ -230,6 +234,42 @@ def a_gmsh(s):
     return v
 
 
+def se_malla(s):
+    """Si Gmsh puede mallar el sólido. Lo prueba con pocos elementos, en un modelo aparte.
+
+    Con muchas caras tardaría demasiado, y se da por bueno.
+    """
+    if len(partes(s, CARA)) > 150:
+        return True
+    opcion, leer_opcion = gmsh.option.setNumber, gmsh.option.getNumber
+    p = np.vstack([puntos_de(e, 5) for e in aristas_de(s)] or [np.zeros((1, 3))])
+    talla = float(np.linalg.norm(np.ptp(p, axis=0))) or 2 * abs(volumen(s)) ** (1 / 3)
+    ajustes = {
+        "MeshSizeMax": talla / 8, "MeshSizeMin": 0, "MeshSizeExtendFromBoundary": 1, "MeshSizeFromCurvature": 10,
+        "Algorithm": 6, "Algorithm3D": 1, "ElementOrder": 1, "Optimize": 0, "OptimizeNetgen": 0, "RecombineAll": 0,
+        "SubdivisionAlgorithm": 0,
+    }  # fmt: skip
+    antes, actual = {k: leer_opcion(f"Mesh.{k}") for k in ajustes}, gmsh.model.getCurrent()
+    gmsh.model.add("try mesh")
+    try:
+        v = a_gmsh(s)
+        for k, x in ajustes.items():
+            opcion(f"Mesh.{k}", x)
+        opcion("General.AbortOnError", 0)
+        gmsh.model.mesh.generate(3)
+        elementos = gmsh.model.mesh.getElementsByType(4, v)[0]
+        lleno = float(np.sum(gmsh.model.mesh.getElementQualities(elementos, "volume"))) if len(elementos) else 0.0
+        return lleno > 0.5 * abs(volumen(s))
+    except Exception:
+        return False
+    finally:
+        opcion("General.AbortOnError", 2)
+        for k, x in antes.items():
+            opcion(f"Mesh.{k}", x)
+        gmsh.model.remove()
+        gmsh.model.setCurrent(actual)
+
+
 class Pieza:
     """Un volumen de Gmsh con su forma en OCP y la correspondencia de caras y aristas."""
 
@@ -341,16 +381,12 @@ def sobrantes(s):
     return grupos
 
 
-def misma_superficie(s, caras):
-    """Si unas caras vecinas están en la misma superficie."""
-    return any(all(any(f.IsSame(x) for x in lados) for f in caras) for _, lados in sobrantes(s))
-
-
 def quitar_aristas(s, elegidas):
     """Une las caras a los lados de esas aristas, que deben ser de la misma superficie."""
     m = Mapa((e, True) for e in elegidas)
     tocados = Mapa((v, True) for e in elegidas for v in partes(e, VERTICE))
-    conservar = [e for e in aristas_de(s) if e not in m]
+    # Las costuras no separan dos caras; pedir que se conserven impide unir la suya con otra.
+    conservar = [e for e, lados in _lados(s) if e not in m and not (len(lados) == 2 and lados[0].IsSame(lados[1]))]
     # Los vértices en que terminaban esas aristas también sobran; los demás se quedan.
     conservar += [v for v in partes(s, VERTICE) if v not in tocados]
     r = _unificar(s, False, True, conservar)[0]
@@ -395,19 +431,27 @@ def _colapsar(ctx, aristas):
             ctx.Replace(v.Oriented(DIRECTA), nuevo.Oriented(DIRECTA))
 
 
-def _tiras(s, ancho):
-    """Reemplaza cada cara que quedó entre dos cadenas de aristas casi iguales por una de ellas. None si no puede."""
+def _tiras(s, ancho, caras):
+    """Reemplaza las de esas caras que son una tira, entre dos cadenas de aristas casi iguales, por una de ellas.
+
+    Devuelve None si alguna queda angosta y no se puede.
+    """
     while True:
-        tira = next((f for f in partes(s, CARA) if ancho_de(f) <= ancho and _dos_lados(f)), None)
-        if tira is None:
+        caras = [f for f in caras if any(f.IsSame(x) for x in partes(s, CARA))]
+        angostas = [f for f in caras if ancho_de(f) <= ancho]
+        if not angostas:
             return s
-        una, otra = sorted(_dos_lados(tira), key=len)
-        if len(una) != 1:
+        for tira in angostas:
+            lados = sorted(_dos_lados(tira) or [], key=len)
+            if lados and len(lados[0]) == 1:
+                break
+        else:
             return None
         ctx = ShapeBuild_ReShape()
         ctx.Remove(tira)
-        _cambiar_arista(ctx, una[0], otra, ancho)
+        _cambiar_arista(ctx, lados[0][0], lados[1], ancho)
         s = ctx.Apply(s)
+        caras = [ctx.Value(f) for f in caras if not f.IsSame(tira)]
 
 
 def _dos_lados(f):
@@ -471,10 +515,32 @@ def ancho_de(f):
     return 2 * abs(medida(f, 2)[0]) / largo if largo else 0.0
 
 
+def _sin_repetir(formas):
+    return [f for f, _ in Mapa((f, True) for f in formas).items()]
+
+
 def cortas(s, mayor):
     """[(arista, longitud)] de las que no pasan de `mayor`."""
     r = [(e, medida(e, 1)[0]) for e in aristas_de(s)]
     return [x for x in r if x[1] <= mayor]
+
+
+def cortas_juntas(s, mayor):
+    """[(aristas, longitud)] de las cortas. Las de los dos extremos de una cara angosta van juntas si una sola no basta."""
+    r = [([e], x) for e, x in cortas(s, mayor)]
+    if not r:
+        return r
+    for f, _ in chicas(s, mayor):
+        suyas = [g for g in r if any(e.IsSame(x) for x in aristas_de(f) for e in g[0])]
+        if len(suyas) > 1:
+            try:
+                sola = all(colapsar_aristas(s, g[0]) is not None for g in suyas)
+            except Exception:
+                sola = False
+            if not sola:
+                r = [g for g in r if not any(g is x for x in suyas)]
+                r.append((sum((g[0] for g in suyas), []), max(g[1] for g in suyas)))
+    return r
 
 
 def colapsar_aristas(s, elegidas):
@@ -482,7 +548,9 @@ def colapsar_aristas(s, elegidas):
     ctx = ShapeBuild_ReShape()
     _colapsar(ctx, elegidas)
     largo = max(medida(e, 1)[0] for e in elegidas)
-    r = _tiras(ctx.Apply(s), 1.5 * largo)
+    lados = Mapa(_lados(s))
+    r = ctx.Apply(s)
+    r = _tiras(r, 1.5 * largo, [ctx.Value(f) for f in _sin_repetir(f for e in elegidas for f in lados[e])])
     return r and terminar(r, s)
 
 
@@ -501,13 +569,13 @@ def quitar_caras_chicas(s, elegidas):
         for e in cortos:
             colapsan[e] = True
         if len(cortos) < len(es):
-            tiras.append(1.5 * ancho)
+            tiras.append((1.5 * ancho, f))
         else:
             ctx.Remove(f)
     _colapsar(ctx, [e for e, _ in colapsan.items()])
     r = ctx.Apply(s)
     if tiras:
-        r = _tiras(r, max(tiras))
+        r = _tiras(r, max(a for a, _ in tiras), [ctx.Value(f) for _, f in tiras])
     if r is None or len(partes(r, CARA)) > len(partes(s, CARA)) - len(elegidas):
         return None
     return terminar(r, s)
@@ -752,7 +820,6 @@ def _interior(f, n=5):
     """Puntos y normales repartidos en una cara."""
     from OCP.BRepClass import BRepClass_FaceClassifier
     from OCP.gp import gp_Pnt2d
-    from OCP.TopAbs import TopAbs_State
 
     s = BRepAdaptor_Surface(TopoDS.Face(f))
     r = []
@@ -778,6 +845,24 @@ def _lazo(aristas):
     return w.Wire() if w.IsDone() and w.Wire().Closed() else None
 
 
+def _nodos(f):
+    """Puntos de toda la cara, también los de su dibujo cerca del contorno."""
+    f = copia(f)
+    BRepMesh_IncrementalMesh(f, 0.01 * abs(medida(f, 2)[0]) ** 0.5, False, 0.2, False)
+    loc = TopLoc_Location()
+    t = BRep_Tool.Triangulation_s(TopoDS.Face(f), loc)
+    if t is None:
+        return []
+    n = t.NbNodes()
+    return [_xyz(t.Node(i).Transformed(loc.Transformation())) for i in range(1, n + 1, max(1, n // 300))]
+
+
+def _separacion(puntos, s):
+    """La mayor distancia de esos puntos a una forma; infinita si no hay puntos."""
+    d = [BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex(), s) for p in puntos]
+    return max((x.Value() if x.IsDone() else np.inf for x in d), default=np.inf)
+
+
 def unir_caras(s, elegidas, desvio_mayor):
     """Cambia un grupo de caras vecinas por una sola. Devuelve (sólido, cuánto se separa de las anteriores) o None."""
     m = Mapa((f, True) for f in elegidas)
@@ -794,16 +879,17 @@ def unir_caras(s, elegidas, desvio_mayor):
     nueva = _relleno(contorno, puntos)
     if nueva is None:
         return None
-    sup = _superficie(nueva)
-    lejos = max((float(np.linalg.norm(q[0] - p)) for p in puntos if (q := _a_superficie(sup, p))), default=0.0)
-    if lejos > desvio_mayor:
-        return None
     ctx = ShapeBuild_ReShape()
     ctx.Replace(elegidas[0], nueva)
     for f in elegidas[1:]:
         ctx.Remove(f)
     r = terminar(ctx.Apply(s), s)
-    return (r, lejos) if r is not None and len(partes(r, CARA)) == len(partes(s, CARA)) - len(elegidas) + 1 else None
+    if r is None or len(partes(r, CARA)) != len(partes(s, CARA)) - len(elegidas) + 1:
+        return None
+    # Se mide en los dos sentidos: la cara nueva puede salirse entre los puntos por los que pasa.
+    hecha = min(partes(r, CARA), key=lambda f: _separacion(puntos, f))
+    lejos = max(_separacion(puntos, hecha), _separacion(_nodos(hecha), juntar(elegidas)))
+    return (r, lejos) if lejos <= desvio_mayor else None
 
 
 def angulo(arista, caras):
@@ -818,20 +904,32 @@ def angulo(arista, caras):
     return r
 
 
+LIBRES = ("GeomAbs_BSplineSurface", "GeomAbs_BezierSurface", "GeomAbs_OtherSurface", "GeomAbs_OffsetSurface")
+
+
 def suaves(s, mayor):
-    """Parejas de caras vecinas que se siguen casi sin quiebre: [(caras, ángulo)]."""
+    """Parejas de caras vecinas que se siguen casi sin quiebre: [(caras, ángulo)].
+
+    No cuentan las de una misma superficie, que se unen quitando su arista, ni los redondeos: una cara
+    tangente a otra solo sobra si las dos son pedazos de una forma libre.
+    """
+    iguales = [c for _, c in sobrantes(s)]
     r = []
     for e, c in _lados(s):
-        if len(c) == 2 and not c[0].IsSame(c[1]) and (a := angulo(e, c)) <= mayor:
+        if len(c) != 2 or c[0].IsSame(c[1]) or any(all(any(f.IsSame(x) for x in p) for f in c) for p in [*iguales, *(x for x, _ in r)]):
+            continue
+        a = angulo(e, c)
+        libre = all(BRepAdaptor_Surface(TopoDS.Face(f)).GetType().name in LIBRES for f in c)
+        if a <= mayor and (a > 0.01 or libre):
             r.append((c, a))
     return r
 
 
 # ---- superficies sueltas -------------------------------------------------------------------------
 def coser(caras, tolerancia):
-    """Une las caras por sus bordes. Devuelve [({posición: cara nueva}, sólido o None, bordes libres)] por grupo.
+    """Une las caras por sus bordes. Devuelve [({posición: cara nueva}, sólidos, bordes libres)] por grupo.
 
-    Las posiciones son las de la lista `caras`.
+    Las posiciones son las de la lista `caras`. Un grupo cerrado puede dar varios sólidos, si se tocan.
     """
     x = BRepBuilderAPI_Sewing(float(tolerancia))
     for f in caras:
@@ -852,25 +950,82 @@ def coser(caras, tolerancia):
     r = []
     for ks, _ in grupos:
         mapa = {k: nuevas[k] for k in sorted(ks)}
-        s, abiertos = None, libres(list(mapa.values()))
-        if not abiertos:
-            suya = [c for c in cascaras if any(f.IsSame(nuevas[ks[0]]) for f in partes(c, CARA))]
-            s = _solido(suya[0]) if suya else None
-        r.append((mapa, s, abiertos))
+        abiertos = libres(list(mapa.values()))
+        solidos = [] if abiertos else _solidos(list(mapa.values()), cascaras)
+        if abiertos and (sobran := {j for _, j in repetidas([caras[k] for k in mapa], tolerancia)}):
+            # Una cara que está dos veces se cose en lugar de la otra y deja bordes libres.
+            otra_vez = coser([caras[k] for i, k in enumerate(mapa) if i not in sobran], tolerancia)
+            if all(s for _, s, _ in otra_vez):
+                solidos, abiertos = [x for _, s, _ in otra_vez for x in s], []
+        r.append((mapa, solidos, abiertos))
+    return _con_huecos(r)
+
+
+def _solidos(caras, cascaras):
+    """Los sólidos que encierran esas caras ya cosidas: uno por cada espacio cerrado."""
+    suya = [c for c in cascaras if any(f.IsSame(caras[0]) for f in partes(c, CARA))]
+    if not suya and len(caras) == 1:  # una esfera o un toro
+        c = TopoDS_Shell()
+        BRep_Builder().MakeShell(c)
+        BRep_Builder().Add(c, caras[0])
+        suya = [c]
+    uno = _solido(suya[0]) if len(suya) == 1 and len(partes(suya[0], CARA)) == len(caras) else None
+    if len(caras) < 4:
+        return [uno] if uno else []  # con tan pocas caras no hay dos sólidos que se toquen
+    # Dos cuerpos que se tocan comparten bordes, y cosidos parecen uno solo: aquí se separan.
+    try:
+        x = BOPAlgo_MakerVolume()
+        for f in caras:
+            x.AddArgument(f)
+        x.SetIntersect(True)
+        x.Perform()
+        varios = [s for s in partes(x.Shape(), SOLIDO) if abs(volumen(s)) > 0]
+    except Exception:
+        varios = []
+    if uno and (not varios or len(varios) == 1 and abs(volumen(varios[0]) - volumen(uno)) <= 0.02 * volumen(uno)):
+        return [uno]
+    hechos = [_derecho(copia(s)) for s in varios]
+    return hechos if all(sana(s) for s in hechos) else []
+
+
+def _derecho(s):
+    return s.Reversed() if volumen(s) < 0 else s
+
+
+def _dentro(a, b):
+    """Si el sólido `a` está dentro de `b`, sin tocarlo."""
+    p = lugar(partes(a, VERTICE)[0])
+    dentro = BRepClass3d_SolidClassifier(b, gp_Pnt(*map(float, p)), 1e-7).State() == TopAbs_State.TopAbs_IN
+    return dentro and BRepExtrema_DistShapeShape(juntar(partes(a, CARA)), juntar(partes(b, CARA))).Value() > 1e-7
+
+
+def _con_huecos(grupos):
+    """Un sólido suelto dentro de otro es un hueco suyo: sus caras no tocan nada más."""
+    grupos = sorted(grupos, key=lambda g: -sum(volumen(s) for s in g[1]))
+    r = []
+    for mapa, solidos, abiertos in grupos:
+        fuera = next(
+            (k for k, g in enumerate(r) if len(solidos) == 1 == len(g[1]) and _dentro(solidos[0], g[1][0])), None
+        )  # fmt: skip
+        if fuera is None:
+            r.append((mapa, solidos, abiertos))
+            continue
+        cortado = partes(BRepAlgoAPI_Cut(r[fuera][1][0], solidos[0]).Shape(), SOLIDO)
+        r[fuera] = dict(sorted((r[fuera][0] | mapa).items())), cortado, []
     return r
 
 
 def _solido(cascara):
-    s = ShapeFix_Solid().SolidFromShell(TopoDS.Shell(cascara))
-    arreglo = ShapeFix_Shape(s)
-    arreglo.Perform()
-    solidos = partes(arreglo.Shape(), SOLIDO)
+    try:
+        arreglo = ShapeFix_Shape(ShapeFix_Solid().SolidFromShell(TopoDS.Shell(cascara)))
+        arreglo.Perform()
+        solidos = partes(arreglo.Shape(), SOLIDO)
+    except Exception:
+        return None
     if len(solidos) != 1:
         return None
-    s = solidos[0]
-    if volumen(s) < 0:
-        s = s.Reversed()
-    return s
+    s = _derecho(solidos[0])
+    return s if all(len(c) == 2 for _, c in _lados(s)) and sana(s) and volumen(s) > 0 else None
 
 
 def libres(caras):
@@ -905,7 +1060,10 @@ def _cajas(formas):
 
 
 def rendijas(caras, menor, mayor):
-    """Bordes libres que casi coinciden: [(cara, cara, separación, aristas)], una por pareja de caras."""
+    """Bordes libres que casi coinciden: [(cara, cara, separación, aristas, tolerancia)], una por pareja de caras.
+
+    La tolerancia es la que hace falta para coserlos: en las esquinas los bordes pueden estar más separados.
+    """
     bordes = libres(caras)
     if not bordes:
         return []
@@ -921,9 +1079,12 @@ def rendijas(caras, menor, mayor):
         d = a_curva(larga, puntos_de(corta, 11)[1:-1])
         if menor < d.max() <= mayor:
             k = min(f, h), max(f, h)
-            antes = r.get(k, (0.0, []))
-            r[k] = max(antes[0], float(d.max())), [*antes[1], e, g]
-    return [(a, b, d, es) for (a, b), (d, es) in sorted(r.items())]
+            antes = r.get(k, (0.0, [], 0.0))
+            otros = np.array([lugar(v) for v in partes(larga, VERTICE)])
+            esquinas = [np.linalg.norm(otros - lugar(v), axis=1).min() for v in partes(corta, VERTICE)]
+            hace_falta = max([float(d.max()), *(float(x) for x in esquinas if x <= 3 * d.max())])
+            r[k] = max(antes[0], float(d.max())), [*antes[1], e, g], max(antes[2], hace_falta)
+    return [(a, b, d, es, t) for (a, b), (d, es, t) in sorted(r.items())]
 
 
 def repetidas(caras, tol):

@@ -108,12 +108,12 @@ m.imprint(plate, block)
 
 The **Repair** group works in the same way: find, choose and confirm. What is too small to see is marked with a dot. Repair a body before splitting it or bonding it.
 
-First, for files whose faces do not form a solid, in this order:
+First, for files whose faces do not form a solid, in this order. If Messages says that the new body cannot be meshed yet, continue with **Short edges** and repeat **Inexact edges**:
 
 | Tool | What it finds | What it does when you confirm |
 |---|---|---|
 | Duplicate faces | Faces that are in the file twice | Deletes the extra one |
-| Stitch | Faces whose edges coincide | Joins them; when they close a volume, it becomes a body |
+| Stitch | Faces whose edges coincide | Joins them; when they close a volume, it becomes a body. Bodies that touch are separated, and a closed shell inside another is a void |
 | Gaps between surfaces | Edges that almost coincide | Joins the faces across the gap |
 | Inexact edges | Edges that are not at the intersection of their faces, as after closing a gap | Computes them again |
 
@@ -128,7 +128,7 @@ Then, for any body:
 | Extra edges | Edges between faces of the same surface | Removes them. It also undoes an imprint |
 | Merge faces | Faces that meet almost without an edge | Replaces them by a single one, so the mesh does not follow the line between them |
 
-Removing short edges and small faces moves the faces around them by about the size of the detail. **Merge faces** is an approximation when the faces are on different surfaces: Messages reports how far the new face is, at most 0.5% of the body size.
+Removing short edges and small faces moves the faces around them by about the size of the detail. **Merge faces** is an approximation when the faces are on different surfaces: Messages reports how far the new face is, at most 0.5% of the body size. It leaves out fillets; to choose the faces yourself, use **Merge selected faces**.
 
 ```python
 m.import_cad("cover.step")
