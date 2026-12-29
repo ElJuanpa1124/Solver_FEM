@@ -141,20 +141,25 @@ def _revisar(orden, espacio, modelos, escenas, lugar, nombres):
         return {"error": texto, "hallazgos": [], "modelo": 0}
     r, k, nombre = [], 0, lambda c: nombres.get(id(c)) or f"{escenas[k]['variable']}.bodies[{c.model.bodies.index(c)}]"
     for h in hallazgos:
-        m = h.bodies[0].model
+        m = (h.surfaces or h.bodies[0]).model
         k = lugar[id(m)]
+        if h.surfaces:
+            r.append(_suelto(h, nombres.get(id(h.surfaces)) or f"{escenas[k]['variable']}.surfaces[{m.surfaces.index(h.surfaces)}]"))
+            continue
         escritos = [nombre(c) for c in h.bodies]
         texto = h.text
         for c, e in zip(h.bodies, escritos):
             texto = texto.replace(c.name, f"\0{escritos.index(e)}", 1)
         for i, e in enumerate(escritos):
             texto = texto.replace(f"\0{i}", e)
-        ids = sorted(h.faces.ids)
+        region = h.faces or h.edges
+        ids = sorted(region.ids) if region else []
         r.append({
             "clase": h.kind, "valor": h.value, "texto": texto, "cuerpos": escritos, "volumenes": [c.volume for c in h.bodies],
-            "ids": sorted((h.shown or h.faces).ids),
+            "ids": [(region.dim, i) for i in sorted((h.shown or region).ids)] if region else [],
+            "punto": h.point, "dibujo": h.drawing,
             "igual": h.matched, "problema": h.problem,
-            "caras": [escenas[k]["expresiones"].get((2, i)) for i in ids],
+            "caras": [escenas[k]["expresiones"].get((region.dim, i)) for i in ids],
         })  # fmt: skip
     dato = {"error": None, "hallazgos": r, "modelo": k, "uniones": [], "encimados": []}
     if r and r[0]["clase"] in ("contact", "gap"):
@@ -163,6 +168,16 @@ def _revisar(orden, espacio, modelos, escenas, lugar, nombres):
         if r[0]["clase"] == "contact":
             dato["encimados"] = [[nombre(c) for c in h.bodies] for h in m.find_interference()]
     return dato
+
+
+def _suelto(h, escrito):
+    """Un hallazgo entre las superficies importadas. Se señala por sus aristas, si las tiene, o por sus caras."""
+    caras, aristas = h.surfaces.drawn
+    return {
+        "clase": h.kind, "valor": h.value, "texto": h.text, "cuerpos": [], "volumenes": [], "igual": False, "problema": h.problem,
+        "ids": [(1, aristas[e]) for e in h.lines] or [(2, caras[k]) for k in h.pieces], "caras": [],
+        "superficies": escrito, "piezas": list(h.pieces), "todas": set(h.pieces) == set(h.surfaces.pieces), "cierra": h.closes > 0, "tolerancia": h.tolerance,
+    }  # fmt: skip
 
 
 def _correr(codigo, archivo, modo, apartado, guardados, de_verdad):
@@ -239,11 +254,34 @@ def _solido(m, variable, nombres, modo=""):
         ],
         "materials": list(m.materials),
         "marcas": _marcas(m),
+        "uniones": _uniones(m),
         # Por análisis; la de un script que no los separa va con la clave vacía.
         "mallas": {a or "": _malla(x) for a, x in mallas.items()},
     }
     escena.update(_geometria(m, escena["bodies"], variable))
+    escena["surfaces"] = [{"name": s.name, "faces": len(s)} for s in m.surfaces if len(s)]
+    if escena["surfaces"]:
+        _dibujar_sueltas(m, escena)
     return escena
+
+
+def _dibujar_sueltas(m, escena):
+    """Agrega al dibujo las superficies importadas. Sus caras y aristas llevan números negativos: no son de Gmsh."""
+    from .. import reparacion
+
+    n = 0
+    for s in m.surfaces:
+        if not len(s):
+            continue
+        ks = sorted(s.pieces)
+        puntos, triangulos, cara, segmentos, arista, cuales = reparacion.dibujar([s.pieces[k] for k in ks], s.size)
+        base = len(escena["points"])
+        escena["points"] = np.vstack([escena["points"], puntos])
+        for clave, x in (("triangles", triangulos + base), ("cara", -(cara + n + 1)), ("segmentos", segmentos + base),
+                         ("arista", -(arista + n + 1))):  # fmt: skip
+            escena[clave] = np.concatenate([escena[clave], x])
+        s.drawn = {k: -(i + n + 1) for i, k in enumerate(ks)}, reparacion.Mapa((e, -(i + n + 1)) for i, e in enumerate(cuales))
+        n += max(len(ks), len(cuales))
 
 
 def _caras_de(m, cuerpo):
@@ -270,6 +308,18 @@ def _marcas(m):
     r += [("load", titulos[t], z) for z, t, _ in m._cargas]
     r += [("termica", titulos[t], z) for t, z, *_ in m._termicas if t != "heat_generation"]
     return [{"clase": c, "titulo": t, "region": z.texto, "dim": z.dim, "ids": sorted(z.ids)} for c, t, z in r]
+
+
+def _uniones(m):
+    """Las uniones entre mallas distintas y las caras o aristas que juntan."""
+    r = []
+    for a, b, maxima, texto in m._uniones:
+        try:
+            partes = m._partes_de_union(a, b, maxima)
+        except ModelError:  # uno de los cuerpos ya no existe; se avisa al mallar
+            partes = []
+        r.append({"titulo": texto, "ids": [(x.dim, i) for x in partes for i in sorted(x.ids)]})
+    return r
 
 
 def _malla(malla):
@@ -463,6 +513,21 @@ def _barras(m, variable):
         "cargas": {n - 1: np.asarray(f, float) for n, f in m.cargas.items()},
         "materials": list(m.materials),
         "sections": list(m.sections),
+        "modulos": [x.E for x in m.materials.values()],
+        **_forma_real(m),
+    }
+
+
+def _forma_real(m):
+    """Con qué se dibuja cada elemento como sólido: sus ejes y el contorno de su sección, en ellos."""
+    from ..seccion import girar
+
+    contornos = {n: [girar(x, s.giro) for x in s.contorno] for n, s in m.sections.items()}
+    nombre = {id(s): n for n, s in m.sections.items()}
+    return {
+        "axes": np.array([e.R for e in m.elements.values()]).reshape(-1, 3, 3),
+        "contornos": contornos,
+        "seccion_de": [nombre.get(id(e.section), "") for e in m.elements.values()],
     }
 
 
@@ -505,7 +570,7 @@ def _resultado(r, titulo):
     return {
         "clase": "barras", "titulo": titulo, "points": np.concatenate(puntos) if puntos else np.zeros((0, 3)),
         "por_elemento": n, "u": u, "campos": campos, "times": None, "summary": r.summary(),
-        "axes": np.array([e.R for e in m.elements.values()]),
+        **_forma_real(m),
     }  # fmt: skip
 
 

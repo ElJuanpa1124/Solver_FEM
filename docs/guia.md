@@ -70,7 +70,7 @@ If only `near=((x, y, z), distance)` is left, the selection depends on fixed coo
 - `split` cuts a body with a plane. Use it to mesh with hexahedra or to load only part of a face.
 - `unite` merges bodies into one. `bond` joins them and each one keeps its material: this simulates a bonded contact.
 - Two touching bodies are **not** bonded until you use `bond`. There is no contact with separation or friction.
-- `import_cad` reads STEP, IGES and BREP files.
+- `import_cad` reads STEP, IGES and BREP files. If the file has faces that do not form a solid, they are shown in sand color: join them with **Repair > Stitch**.
 
 ### Preparing the geometry
 
@@ -86,6 +86,7 @@ The **Prepare** group looks for what usually has to be fixed before meshing. Eve
 | Imprint contacts | The same contacts | Marks the outline of each body on the other, without bonding them |
 | Interference | Bodies that occupy the same space | The larger one loses the common volume; of two identical ones, one is deleted |
 | Clearance | Bodies closer than a maximum gap | The largest stays in place and the others move until a face rests on it; bonded bodies move together |
+| Volume extract | Space enclosed by one body or several that touch: the inside of a tube, holes and closed voids | Creates a body that fills it, for example the fluid. Openings are closed flush with their face |
 | Fill holes | Round holes: through, blind, stepped or countersunk | Closes them. The list says which ones cannot be filled |
 | Show bonded bodies | Bodies already bonded | Nothing: it only shows them |
 
@@ -102,6 +103,70 @@ for g in m.find_gaps(max_gap=0.1):
 for h in m.find_holes(max_radius=2):
     m.remove_faces(h.bodies[0], h.faces)
 m.imprint(plate, block)
+```
+
+### Joining bodies that keep their own mesh
+
+`bond` makes both bodies share nodes, so they have to touch exactly. The **Joints** group joins them without that, and also across a gap. The bodies move together at the joint and conduct heat through it without resistance.
+
+| Tool | What it finds | What it does when you confirm |
+|---|---|---|
+| Force share | Bodies not joined that touch or are closer than a maximum gap | Joins the faces that face each other |
+| Spot welds | Places for rows of spots between flat faces that face each other | Joins the bodies only at those circles |
+| Fillet weld | Straight or circular edges that rest on a flat face of another body | Adds a bead, a new body joined to both, with the material of the first |
+
+**Join selected faces or edges** is for what the search does not find: click the first field and select in the view, then click the second one and select again.
+
+```python
+m.tie(lid, box, max_gap=0.5)
+m.tie(m.edges(rib, z="min"), m.faces(plate, z="max"))
+for s in m.find_spot_welds(lower, upper, diameter=5, spacing=25):
+    print(s.point)
+m.spot_weld(lower, upper, [(20, 10, 2), (45, 10, 2)], 5)
+bead = m.weld(m.edges(tube, z="min", radius=20), plate, 4)
+fluid = m.extract_volume(tube, inside=(0, 0, 50))
+```
+
+- The stresses next to a joint are approximate, within about one element: read them farther away, or use `bond` there.
+- Two parts of a face already joined to another one follow a single partner: the first joint in the script wins.
+- Join the bodies after cutting them. If you move welded bodies later, move them together with their beads.
+- A support or a temperature on one side of a joint also reaches the other body. If the meshes do not allow it, the solution stops and says what to change.
+- The rest of the faces stays free, without contact: under compression, welded bodies can overlap a little.
+
+### Repairing the geometry
+
+The **Repair** group works in the same way: find, choose and confirm. What is too small to see is marked with a dot. Repair a body before splitting it or bonding it.
+
+First, for files whose faces do not form a solid, in this order. If Messages says that the new body cannot be meshed yet, continue with **Short edges** and repeat **Inexact edges**:
+
+| Tool | What it finds | What it does when you confirm |
+|---|---|---|
+| Duplicate faces | Faces that are in the file twice | Deletes the extra one |
+| Stitch | Faces whose edges coincide | Joins them; when they close a volume, it becomes a body. Bodies that touch are separated, and a closed shell inside another is a void |
+| Gaps between surfaces | Edges that almost coincide | Joins the faces across the gap |
+| Inexact edges | Edges that are not at the intersection of their faces, as after closing a gap | Computes them again |
+
+Then, for any body:
+
+| Tool | What it finds | What it does when you confirm |
+|---|---|---|
+| Bad faces | Faces with geometric errors | Corrects them, or builds them again on their outline |
+| Short edges | Edges that force tiny elements | Turns each one into a point |
+| Small faces | Tiny or sliver faces | Removes them and joins the ones around them |
+| Split edges | Edges divided by points that are not needed | Makes them one edge |
+| Extra edges | Edges between faces of the same surface | Removes them. It also undoes an imprint |
+| Merge faces | Faces that meet almost without an edge | Replaces them by a single one, so the mesh does not follow the line between them |
+
+Removing short edges and small faces moves the faces around them by about the size of the detail. **Merge faces** is an approximation when the faces are on different surfaces: Messages reports how far the new face is, at most 0.5% of the body size. It leaves out fillets; to choose the faces yourself, use **Merge selected faces**.
+
+```python
+m.import_cad("cover.step")
+m.stitch(m.surfaces[0])                      # returns the bodies that become closed
+for g in m.find_surface_gaps(max_gap=0.1):
+    print(g.text)
+solid = m.stitch(m.surfaces[0], tolerance=0.1)[0]
+for f in m.find_small_faces(solid):
+    print(f.text, f.problem)
 ```
 
 As the model is a script, you can use loops and formulas:
@@ -241,7 +306,25 @@ There is a complete example: `Brake disk`, in **File > Examples**.
 
 **File > New frame model** changes the forms. Nodes and elements are numbered from 1. For beams, give the direction of the depth: `0, 0, 1` for a horizontal beam and `1, 0, 0` for a column.
 
+**Profiles** has the cross sections. **Standard profile** is a catalog of 1551 commercial steel profiles, American (W, S, HP, C, MC, L, HSS, pipe) and European (IPE, HE, IPN, UPE, UPN, L), with a drawing and the properties of each one. Choose the length unit of your model. There are also I, channel, angle, tee and rectangular tube sections with your own dimensions, and **Section from an outline** for any other shape.
+
+**Real sections**, above the view, draws each beam with the shape of its section instead of a line, also in the results.
+
 In the results you can see the deformed shape and the diagrams of axial force, shear, torsion and bending moment.
+
+- Angles bend about their inclined principal axes, so a vertical load also moves them sideways.
+- Loads and supports act at the centroid of the section. In channels, angles and tees, the torsion caused by the distance to the shear center is not included.
+
+### From solids to beams
+
+In a solid model, **Beams > Convert to beams** finds the straight bodies with a constant section, at least three times longer than wide. Choose them and press **Convert**. The program writes `frame = m.to_beams(...)` and shows the structure: its supports and loads are separate from those of the solids. Use the **Show** list to go back to the geometry.
+
+- Assign a material to the bodies first.
+- The section is exact, whatever its shape. **Change the section of beams** replaces it, for example with a standard profile. The local y axis of a converted beam is the direction in which the solid is stiffest: for angles and tees, give the depth direction and check it with **Real sections**.
+- Beams of bodies that touch share a node, at the intersection of their axes. If the axes do not intersect, a short beam joins them, and Messages says so. Bodies that touch along their length are not connected, and Messages warns about it: unite them first.
+- To include bodies that you add later, delete the line from the script and convert again.
+
+The example `Solids to beams` compares both models of a portal frame.
 
 ## Results
 

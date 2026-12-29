@@ -64,7 +64,7 @@ from ..salida import carpeta_de
 from . import catalogo, guion
 from .editor import Editor
 from .formulario import Comandos
-from .revisor import PanelRevision, ordenes
+from .revisor import EN_CUERPO, PanelRevision, ordenes
 from .vista import DIMENSION, NOMBRES, NOMBRES_BARRAS, Vista, sin_malla
 
 TITULO = "Myon-X"
@@ -174,6 +174,7 @@ class Ventana(QMainWindow):
         self.pila.addWidget(self.comandos)
         self.pila.addWidget(self.panel_revision)
         self.revision = None  # (comando, lo encontrado) mientras se elige qué corregir
+        self._ver_modelo = None  # variable del modelo que se muestra al terminar la corrida, si no es el mismo
         self.mensajes = QPlainTextEdit(readOnly=True, maximumBlockCount=20000)
         self.mensajes.setFont(self.editor.font())
         self._armar_parametros()
@@ -184,6 +185,7 @@ class Ventana(QMainWindow):
 
         self.comandos.agregar.connect(self._agregar)
         self.comandos.buscar.connect(self._buscar)
+        self.comandos.otro_lado.connect(self._otro_lado)
         self.panel_revision.cambio.connect(self._pintar_revision)
         self.panel_revision.confirmar.connect(self._confirmar_revision)
         self.panel_revision.cancelar.connect(self.terminar_revision)
@@ -252,6 +254,8 @@ class Ventana(QMainWindow):
         self.escala.setMaximumWidth(80)
         self.escala.setPlaceholderText("auto")
         self.escala.setToolTip("Displacement magnification factor. Leave it empty for an automatic value")
+        self.real = QCheckBox("Real sections")
+        self.real.setToolTip("Draw each beam with the shape of its section instead of a line")
         self.bordes = QCheckBox("Mesh")
         self.bordes.setToolTip("Draw the element edges over the result")
         self.corte = QComboBox()
@@ -288,14 +292,14 @@ class Ventana(QMainWindow):
         h.addWidget(QLabel("Show"))
         for w in (self.que, *self._de_geometria, self.campo):
             h.addWidget(w)
-        for w in (*self._de_resultado[1:], *self._de_deformada, *self._de_tiempo):
+        for w in (*self._de_resultado[1:], self.real, *self._de_deformada, *self._de_tiempo):
             h2.addWidget(w)
         h.addStretch(1)
         h2.addStretch(1)
         self.que.currentIndexChanged.connect(self._ver)
         self.campo.currentIndexChanged.connect(self._pintar)
         self.corte.currentIndexChanged.connect(self._pintar)
-        for w in (self.deformar, self.bordes, self.rango_fijo):
+        for w in (self.deformar, self.bordes, self.rango_fijo, self.real):
             w.toggled.connect(self._pintar)
         self.escala.editingFinished.connect(self._pintar)
         # Al arrastrar, dibuja solo la última posición.
@@ -681,7 +685,7 @@ class Ventana(QMainWindow):
     def ejecutar(self, modo, apartado="", buscar=None):
         """Corre el script. Sin apartado, llega hasta el final; con él, calcula solo ese análisis.
 
-        buscar: (comando, texto) de una búsqueda en la geometría que se hace al terminar.
+        buscar: (comando, texto, argumentos) de una búsqueda en la geometría que se hace al terminar.
         """
         self.terminar_revision()
         if self._proceso is not None:
@@ -806,8 +810,11 @@ class Ventana(QMainWindow):
             self.estado.setText(f"{orden}: done")
         if error and not escena["modelos"]:
             return  # se queda la vista anterior
+        anterior = self._modelo()["variable"] if self._modelo() else None
         self.escena, self._codigo_escena = escena, self._codigo_corrida
-        self._cual = 0
+        # Se sigue en el mismo modelo del script, o se pasa al que se acaba de crear.
+        variable, self._ver_modelo = self._ver_modelo or anterior, None
+        self._cual = next((k for k, m in enumerate(escena["modelos"]) if m["variable"] == variable), 0)
         self._olvidar_seleccion()
         nuevos = self._guardar_calculado(escena, modo, apartado)
         # Al calcular todo el script se pasa a la pestaña de lo último que salió.
@@ -820,19 +827,20 @@ class Ventana(QMainWindow):
             self._abrir_revision(self._buscando[0], escena["revision"])
 
     # ---- revisión de una búsqueda ------------------------------------------------------------
-    def _buscar(self, comando, orden):
+    def _buscar(self, comando, orden, argumentos):
         self.vista.elegir([])
         self._renglon(f"◆ {comando.titulo}: {orden}")
-        self.ejecutar("geometria", buscar=(comando, orden))
+        self.ejecutar("geometria", buscar=(comando, orden, argumentos))
 
     def _abrir_revision(self, comando, dato):
         """Muestra lo encontrado sobre los cuerpos transparentes, para elegir y confirmar."""
+        dato["argumentos"] = self._buscando[2]
         if comando.accion == "imprint":
             dato["hallazgos"] = [h for h in dato["hallazgos"] if not h["igual"]]
         hallazgos = dato["hallazgos"]
         for h in hallazgos:
-            if comando.accion == "fill" and None in h["caras"]:
-                h["problema"] = h["problema"] or "no filter distinguishes its faces; select them in the script"
+            if comando.accion in ("fill", "weld", *EN_CUERPO) and None in h["caras"]:
+                h["problema"] = h["problema"] or "no filter distinguishes it from the rest of the body; select it in the script"
         if dato["error"]:
             self.comandos.avisar(dato["error"])
             self.estado.setText(dato["error"])
@@ -853,20 +861,27 @@ class Ventana(QMainWindow):
 
     def _pintar_revision(self):
         if self.revision:
-            self.vista.revisar([[] if h["problema"] else h["ids"] for h in self.revision[1]["hallazgos"]], self.panel_revision.elegidos())
+            self.vista.revisar(
+                [[] if h["problema"] else h["ids"] for h in self.revision[1]["hallazgos"]], self.panel_revision.elegidos(),
+                [() if h["problema"] else h.get("dibujo", ()) for h in self.revision[1]["hallazgos"]],
+            )
 
     def _confirmar_revision(self):
         comando, dato = self.revision
         modelo = self._modelo()["variable"]
         codigo = self.editor.codigo()
         try:
-            for orden in ordenes(comando.accion, dato, self.panel_revision.elegidos(), modelo):
+            for orden in ordenes(
+                comando.accion, dato, self.panel_revision.elegidos(), modelo, lambda x: guion.nombre_libre(self.editor.codigo(), x)
+            ):
                 codigo, linea = guion.insertar(codigo, orden, "model", modelo, "geometria")
         except ModelError as e:
             self.panel_revision.avisar(str(e))
             return
         self.terminar_revision()
         self.editor.poner(codigo, linea)
+        if comando.accion == "to_beams":
+            self._ver_modelo = orden.split(" = ")[0]  # al terminar se muestra la estructura que resulta
         self.ejecutar("geometria")
 
     def terminar_revision(self):
@@ -939,7 +954,7 @@ class Ventana(QMainWindow):
             self.comandos.poner_tipo(self.comandos.tipo, apartado)
             self._olvidar_seleccion()
             self._llenar_modelo()
-            self._llenar_que("solve")
+            self._llenar_que("apartado")
         self._poner_barras()
 
     def _poner_barras(self):
@@ -988,7 +1003,14 @@ class Ventana(QMainWindow):
         for texto, *dato in opciones:
             self.que.addItem(texto, dato)
         malla = next((k for k, o in enumerate(opciones) if o[1] == "mesh"), 0)
-        ver = {"geometria": 0, "mesh": malla, "solidos": malla}.get(modo, len(opciones) - 1)
+        if modo == "geometria" and elegir is None:
+            elegir = ["geometria", self._cual, ""]
+        propias = [k for k, o in enumerate(opciones) if o[1] == "resultado" and hecho["resultados"][o[2]].get("model") == self._cual]
+        ver = {"geometria": 0, "mesh": malla, "solidos": malla}.get(modo, propias[-1] if propias else len(opciones) - 1)
+        if modo == "apartado":  # al cambiar de pestaña se sigue en el mismo modelo
+            suyas = [k for k, o in enumerate(opciones) if (
+                o[2] if o[1] != "resultado" else hecho["resultados"][o[2]].get("model")) in (self._cual, None)]  # fmt: skip
+            ver = suyas[-1] if suyas else ver
         self.que.setCurrentIndex(next((k for k, o in enumerate(opciones) if list(o[1:]) == elegir), ver))
         self.que.blockSignals(False)
         self._ver()
@@ -1017,6 +1039,9 @@ class Ventana(QMainWindow):
                  [(3, k)])
                 for k, c in enumerate(m["bodies"])
             ])  # fmt: skip
+            if m["surfaces"]:
+                filas = [(f"{s['name']}: {s['faces']} faces that do not form a solid", None) for s in m["surfaces"]]
+                rama("Surfaces (join them with Repair > Stitch)", filas)
             rama(MATERIALES, [
                 (n, [(3, k) for k, c in enumerate(m["bodies"]) if n in c["material"].split(", ")])
                 for n in m["materials"]
@@ -1024,6 +1049,8 @@ class Ventana(QMainWindow):
             rama("Supports and loads", [
                 (f"{k['titulo']}: {k['region']}", [(k["dim"], i) for i in k["ids"]]) for k in self._marcas(m)
             ])  # fmt: skip
+            if m["uniones"]:
+                rama("Joints", [(u["titulo"], u["ids"]) for u in m["uniones"]])
             malla = self._calculado()["mallas"].get(self._cual)
             if malla:
                 q = malla["quality"]
@@ -1120,6 +1147,7 @@ class Ventana(QMainWindow):
         solido = r is not None and r["clase"] != "barras"
         self._mostrar(self._de_geometria, clase == "geometria" and self._modelo()["kind"] == "solido")
         self._mostrar(self._de_resultado, solido)
+        self.real.setVisible(self._modelo()["kind"] == "barras" if clase == "geometria" else r is not None and not solido)
         self.campo.setVisible(r is not None)
         self._mostrar(self._de_deformada, r is not None and r["clase"] != "thermal")
         transitorio = r is not None and r["times"] is not None
@@ -1154,7 +1182,9 @@ class Ventana(QMainWindow):
         encuadrar = self._encuadrar
         if clase == "geometria":
             ids = self.vista.seleccion
-            self.vista.mostrar_geometria({**m, "marcas": self._marcas(m)} if m["kind"] == "solido" else m, encuadrar)
+            self.vista.mostrar_geometria(
+                {**m, "marcas": self._marcas(m)} if m["kind"] == "solido" else {**m, "real": self.real.isChecked()}, encuadrar
+            )
             if ids:
                 self.vista.elegir(ids)
             vacio = not len(m["points"])
@@ -1173,7 +1203,7 @@ class Ventana(QMainWindow):
             if self.corte.currentIndex():
                 corte = "xyz"[self.corte.currentIndex() - 1], min(max(self.posicion.value() / 100, 0.001), 0.999)
             self.vista.mostrar_resultado(
-                r, campo, self._escala(r), k, self.bordes.isChecked(), corte, rango, encuadrar,
+                r, campo, self._escala(r), k, self.bordes.isChecked(), corte, rango, encuadrar, self.real.isChecked(),
             )  # fmt: skip
         self._encuadrar = vacio  # el primer cuerpo se encuadra; después se respeta la cámara
         self._revisar_vigencia()
@@ -1313,6 +1343,12 @@ class Ventana(QMainWindow):
             self.seleccionar.setCurrentText(tipo.capitalize())
         if tipo:
             self._ver_geometria()
+
+    def _otro_lado(self):
+        """Lo elegido para el campo anterior se queda a la vista, y se empieza otra selección."""
+        self.vista.apartar()
+        self._avisados = []
+        self._marcar_en_arbol()
 
     def _ver_geometria(self):
         for k in range(self.que.count()):

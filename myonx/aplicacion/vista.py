@@ -10,6 +10,7 @@ from PySide6.QtCore import QEvent, Qt, Signal
 
 FONDO = "#f4f5f7"
 SOLIDO = "#b8c4d2"
+SUELTA = "#d9c79e"  # caras importadas que no forman un sólido
 ELEGIDO = "#f5a623"
 HALLADO, CONFIRMADO = "#e6007e", "#00a651"  # lo que encontró una búsqueda y lo que se elige de ello
 BORDE = "#38424e"
@@ -58,6 +59,53 @@ def _lineas(puntos, pares):
     return pv.PolyData(np.asarray(puntos, float), lines=np.column_stack([np.full(len(pares), 2), pares]).ravel())
 
 
+def _tapa_de(lazos):
+    """Triángulos que cubren el contorno de una sección, con sus huecos. Los índices son de los lazos seguidos."""
+    n = np.cumsum([0, *(len(x) for x in lazos)])
+    p = np.vstack(lazos)
+    d = pv.PolyData(np.column_stack([p, np.zeros(len(p))]))
+    d.lines = np.concatenate([np.column_stack([
+        np.full(b - a, 2), np.arange(a, b), np.r_[np.arange(a + 1, b), a]
+    ]).ravel() for a, b in zip(n, n[1:])])  # fmt: skip
+    t = vtk.vtkContourTriangulator()
+    t.SetInputData(d)
+    t.Update()
+    s = pv.wrap(t.GetOutput())
+    return s.faces.reshape(-1, 4)[:, 1:] if s.n_points == len(p) and s.n_cells else np.zeros((0, 3), int)
+
+
+def _vigas_reales(m, puntos, por_elemento):
+    """Sólidos de las vigas a partir de los puntos de sus ejes, con `por_elemento` cada una.
+
+    Devuelve (superficie con el punto del eje de cada vértice en "eje", los elementos sin contorno).
+    """
+    p, t, eje, sin, base, tapas = [], [], [], [], 0, {}
+    for k, s in enumerate(m["seccion_de"]):
+        lazos = m["contornos"].get(s)
+        if not lazos:
+            sin.append(k)
+            continue
+        if s not in tapas:
+            tapas[s] = _tapa_de(lazos)
+        x, en = puntos[k * por_elemento : (k + 1) * por_elemento], np.arange(k * por_elemento, (k + 1) * por_elemento)
+        forma = np.vstack(lazos) @ m["axes"][k][1:]
+        n = len(forma)
+        p.append((x[:, None] + forma[None]).reshape(-1, 3))
+        eje.append(np.repeat(en, n))
+        a = np.arange(n)
+        b = np.concatenate([np.roll(i, -1) for i in np.split(a, np.cumsum([len(z) for z in lazos])[:-1])])
+        for j in range(por_elemento - 1):
+            u, v = base + j * n, base + (j + 1) * n
+            t += [np.column_stack([a + u, b + u, b + v]), np.column_stack([a + u, b + v, a + v])]
+        t += [tapas[s] + base, tapas[s] + base + (por_elemento - 1) * n]
+        base += por_elemento * n
+    if not p:
+        return None, sin
+    r = pv.PolyData.from_regular_faces(np.vstack(p), np.vstack(t))
+    r.point_data["eje"] = np.concatenate(eje)
+    return r, sin
+
+
 def _adelantar(actor):
     """Lo dibuja apenas por delante, para que no se mezcle con la cara que cubre."""
     m = actor.mapper
@@ -83,7 +131,7 @@ class Vista(QtInteractor):
         self.modo_seleccion = "faces"
         self.seleccion = []  # [(dim, id)]; un cuerpo es (3, su posición en la lista)
         self._dibujo = None  # geometría que se puede elegir
-        self._revision = None  # (caras de cada hallazgo, los elegidos)
+        self._revision = None  # (qué se dibuja de cada hallazgo, los elegidos)
         self._resultado = None
         self._presion = None
         self._malla = None
@@ -150,12 +198,15 @@ class Vista(QtInteractor):
             if celda is None:
                 return None
             cara = int(g["cara"][celda])
+            if cara < 0:
+                return None  # una superficie suelta: solo se usa desde las búsquedas
             return (2, cara) if dim == 2 else next(((3, k) for k in self.cuerpos_de(cara)), None)
         # De lo que cae cerca del clic, lo más próximo que no esté tapado.
         if dim == 1:
             nombres, puntos = g["arista"][:, None].repeat(2, 1).ravel(), g["points"][g["segmentos"]]
             medios = puntos[:, :1] + (puntos[:, 1:] - puntos[:, :1]) * np.linspace(0, 1, 9)[None, :, None]
             nombres, puntos = np.repeat(g["arista"], 9), medios.reshape(-1, 3)
+            nombres, puntos = nombres[nombres > 0], puntos[nombres > 0]
         else:
             nombres = np.array(list(g["vertices"]), int)
             puntos = np.array(list(g["vertices"].values())).reshape(-1, 3)
@@ -246,6 +297,7 @@ class Vista(QtInteractor):
             self.talla = float(np.linalg.norm(np.ptp(p, axis=0)))
             caras = pv.PolyData.from_regular_faces(p, modelo["triangles"])
             colores = np.tile(np.array(pv.Color(SOLIDO).int_rgb, np.uint8), (len(modelo["cara"]), 1))
+            colores[modelo["cara"] < 0] = pv.Color(SUELTA).int_rgb
             for marca in modelo["marcas"]:
                 if marca["dim"] == 2:
                     colores[np.isin(modelo["cara"], marca["ids"])] = pv.Color(MARCAS[marca["clase"]]).int_rgb
@@ -281,23 +333,81 @@ class Vista(QtInteractor):
         _adelantar(a)
 
     # ---- revisión de una búsqueda ------------------------------------------------------
-    def revisar(self, grupos, elegidos=()):
-        """Deja los cuerpos transparentes y resalta las caras de cada hallazgo, con otro color si está elegido."""
-        self._revision = [set(g) for g in grupos], set(elegidos)
+    def revisar(self, grupos, elegidos=(), dibujos=()):
+        """Deja los cuerpos transparentes y resalta lo que señala cada hallazgo, con otro color si está elegido.
+
+        Cada grupo es una lista de (dim, id) de caras o aristas. `dibujos` tiene, para lo que no es parte
+        del modelo, como una cavidad, sus puntos y sus triángulos.
+        """
+        if self._revision is None or self._revision[0] != grupos:
+            dibujos = list(dibujos) or [()] * len(grupos)
+            self._revision = grupos, set(elegidos), [self._senas(g, d) for g, d in zip(grupos, dibujos)]
+        self._revision = grupos, set(elegidos), self._revision[2]
         self._actores["faces"].prop.opacity = 0.15
         for nombre in ("hallados", "confirmados"):
-            self.remove_actor(nombre, render=False)
-        verdes = set().union(*(g for k, g in enumerate(self._revision[0]) if k in self._revision[1]), set())
-        rosas = set().union(*self._revision[0], set()) - verdes
-        for ids, color, nombre in ((rosas, HALLADO, "hallados"), (verdes, CONFIRMADO, "confirmados")):
-            if ids:
-                self._resaltar(2, sorted(ids), color, nombre)
+            for parte in ("", " lineas", " puntos", " dibujo"):
+                self.remove_actor(nombre + parte, render=False)
+        verdes = [s for k, s in enumerate(self._revision[2]) if k in elegidos]
+        rosas = [s for k, s in enumerate(self._revision[2]) if k not in elegidos]
+        tapadas = set().union(*(s["faces"] for s in verdes), set())
+        p = self._dibujo["points"]
+        for senas, color, nombre, quitar in ((rosas, HALLADO, "hallados", tapadas), (verdes, CONFIRMADO, "confirmados", set())):
+            if caras := set().union(*(s["faces"] for s in senas), set()) - quitar:
+                self._resaltar(2, sorted(caras), color, nombre)
+            opciones = dict(color=color, ambient=0.4, pickable=False, render=False, reset_camera=False)
+            if len(lineas := np.vstack([np.zeros((0, 2), int), *(s["lineas"] for s in senas)])):
+                _adelantar(self.add_mesh(_lineas(p, lineas), line_width=6, name=f"{nombre} lineas", **opciones))
+            if con := [(k, s["dibujo"]) for k, s in enumerate(self._revision[2]) if s["dibujo"] and any(s is x for x in senas)]:
+                n = np.cumsum([0, *(len(x) for _, (x, _) in con)])
+                d = pv.PolyData.from_regular_faces(np.vstack([x for _, (x, _) in con]), np.vstack([t + b for (_, (_, t)), b in zip(con, n)]))
+                d.cell_data["hallazgo"] = np.repeat([k for k, _ in con], [len(t) for _, (_, t) in con])
+                _adelantar(self.add_mesh(d, name=f"{nombre} dibujo", **opciones))
+            if puntos := [s["punto"] for s in senas if s["punto"] is not None]:
+                esferas = dict(point_size=16, render_points_as_spheres=True)
+                _adelantar(self.add_mesh(pv.PolyData(np.array(puntos)), name=f"{nombre} puntos", **esferas, **opciones))
         self.render()
 
+    def _senas(self, grupo, dibujo=()):
+        """Con qué se señala un hallazgo: sus caras, sus líneas y, si es muy chico para verse, un punto."""
+        g = self._dibujo
+        caras, aristas = ({i for d, i in grupo if d == dim} for dim in (2, 1))
+        lineas = g["segmentos"][np.isin(g["arista"], sorted(aristas))]
+        if caras:
+            t = g["triangles"][np.isin(g["cara"], sorted(caras))]
+            lados = np.sort(np.vstack([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]]), axis=1)
+            unicos, veces = np.unique(lados, axis=0, return_counts=True)
+            borde, x = unicos[veces == 1], g["points"][t]
+            area = np.linalg.norm(np.cross(x[:, 1] - x[:, 0], x[:, 2] - x[:, 0]), axis=1).sum() / 2
+            largo = np.linalg.norm(np.diff(g["points"][borde], axis=1)[:, 0], axis=1).sum()
+            if 2 * area < 0.01 * self.talla * largo:  # una cara tan angosta solo se ve por su contorno
+                lineas = np.vstack([lineas, borde])
+        else:
+            t = lineas
+        punto = None
+        if len(t) or dibujo:
+            x = np.asarray(dibujo[0]) if dibujo else g["points"][t].reshape(-1, 3)
+            if np.linalg.norm(np.ptp(x, axis=0)) < 0.03 * self.talla:
+                punto = x.mean(0)
+        return {"faces": caras, "lineas": lineas, "punto": punto, "dibujo": dibujo}
+
     def _hallazgo_en(self, x, y):
-        """El hallazgo bajo el clic. Si varios comparten la cara, primero uno sin elegir."""
-        cerca = None
-        for nombre in ("hallados", "confirmados"):
+        """El hallazgo bajo el clic. Si varios comparten el lugar, primero uno sin elegir."""
+        _, elegidos, senas = self._revision
+        # Las líneas y los puntos son difíciles de tocar: cuenta el más cercano.
+        cerca = {}
+        for k, s in enumerate(senas):
+            extremos = self._dibujo["points"][s["lineas"]]
+            medios = extremos[:, :1] + (extremos[:, 1:] - extremos[:, :1]) * np.linspace(0, 1, 9)[None, :, None]
+            puntos = np.vstack([medios.reshape(-1, 3), *([s["punto"][None]] if s["punto"] is not None else [])])
+            if len(puntos):
+                px, _ = self._proyectar(puntos)
+                d = np.hypot(px[:, 0] - x, px[:, 1] - y).min()
+                if d < 14 * self.devicePixelRatioF():
+                    cerca[k] = round(float(d), 1), k in elegidos
+        if cerca:
+            return min(cerca, key=cerca.get)
+        toca = None
+        for nombre in ("hallados", "confirmados", "hallados dibujo", "confirmados dibujo"):
             actor = self.renderer.actors.get(nombre)
             if actor is None:
                 continue
@@ -306,12 +416,14 @@ class Vista(QtInteractor):
             actor.SetPickable(False)
             if celda is not None:
                 fondo = self._proyectar(punto[None])[1][0]
-                if cerca is None or fondo < cerca[0]:
-                    cerca = fondo, int(actor.mapper.dataset.cell_data["cara"][celda])
-        if cerca is None:
+                if toca is None or fondo < toca[0]:
+                    celdas = actor.mapper.dataset.cell_data
+                    toca = fondo, "dibujo" in nombre, int(celdas["hallazgo" if "dibujo" in nombre else "cara"][celda])
+        if toca is None:
             return None
-        grupos, elegidos = self._revision
-        con = [k for k, g in enumerate(grupos) if cerca[1] in g]
+        if toca[1]:
+            return toca[2]
+        con = [k for k, s in enumerate(senas) if toca[2] in s["faces"]]
         return next((k for k in con if k not in elegidos), con[0])
 
     def _pintar_seleccion(self):
@@ -331,13 +443,28 @@ class Vista(QtInteractor):
         if self._dibujo is not None:
             self._pintar_seleccion()
 
+    def apartar(self):
+        """Deja a la vista lo elegido, en otro color, y empieza una selección nueva."""
+        self.remove_actor("apartado", render=False)
+        if self._dibujo is not None and self.seleccion:
+            self._resaltar(self.seleccion[0][0], [i for _, i in self.seleccion], CONFIRMADO, "apartado")
+        self.elegir([])
+
     def _mostrar_barras(self, m):
         p = m["points"]
         if not len(p):
             return
         self.talla = float(np.linalg.norm(np.ptp(p, axis=0))) or 1.0
-        if len(m["elements"]):
-            self.add_mesh(_lineas(p, m["elements"]), color="#4a6a8a", line_width=5, name="barras", render=False)
+        lineas = m["elements"]
+        if m.get("real") and len(lineas):
+            forma, sin = _vigas_reales(m, p[lineas].reshape(-1, 3), 2)
+            lineas = lineas[sin]
+            if forma is not None:
+                self.talla = max(self.talla, forma.length)
+                self.add_mesh(forma, color=SOLIDO, ambient=0.25, name="vigas", render=False)
+                self.add_mesh(forma.extract_feature_edges(30), color=BORDE, line_width=1, name="orillas", render=False)
+        if len(lineas):
+            self.add_mesh(_lineas(p, lineas), color="#4a6a8a", line_width=5, name="barras", render=False)
         self.add_mesh(pv.PolyData(p), color=BORDE, point_size=9, render_points_as_spheres=True, render=False)
         if m["apoyados"]:
             self.add_mesh(pv.PolyData(p[m["apoyados"]]), color=MARCAS["support"], point_size=18,
@@ -411,7 +538,7 @@ class Vista(QtInteractor):
         puntos = r["points"] if r["clase"] == "barras" else r["mesh"]["points"]
         return 0.08 * float(np.linalg.norm(np.ptp(puntos, axis=0))) / mayor if mayor > 0 else 0.0
 
-    def mostrar_resultado(self, r, campo, escala=0.0, instante=0, bordes=False, corte=None, rango=None, encuadrar=False):
+    def mostrar_resultado(self, r, campo, escala=0.0, instante=0, bordes=False, corte=None, rango=None, encuadrar=False, real=False):
         anterior = self._resultado
         self.limpiar()
         valores = np.asarray(r["campos"][campo], float)
@@ -432,7 +559,7 @@ class Vista(QtInteractor):
         nodo = anterior.get("node") if anterior and anterior["r"] is r else None
         self._resultado = dict(r=r, values=valores, field=campo, escala=escala)
         if r["clase"] == "barras":
-            self._resultado_barras(r, campo, valores, escala, colores)
+            self._resultado_barras(r, campo, valores, escala, colores, real)
         else:
             rejilla = _rejilla(r["mesh"])
             self.talla = rejilla.length
@@ -447,7 +574,7 @@ class Vista(QtInteractor):
             self.leer_nodo(nodo)
         self._terminar(encuadrar)
 
-    def _resultado_barras(self, r, campo, valores, escala, colores):
+    def _resultado_barras(self, r, campo, valores, escala, colores, real):
         n = r["por_elemento"]
         ne = len(r["points"]) // n
         self.talla = float(np.linalg.norm(np.ptp(r["points"], axis=0))) or 1.0
@@ -455,7 +582,16 @@ class Vista(QtInteractor):
         pares = np.column_stack([i[:, :-1].ravel(), i[:, 1:].ravel()])
         puntos = r["points"] + (escala * r["u"] if campo == "u" else 0)
         self.add_mesh(_lineas(r["points"], pares), color="#9aa5b1", line_width=2, render=False)
-        if campo in ("u", "N", "T"):
+        forma, sin = _vigas_reales(r, r["points"] + escala * r["u"], n) if real else (None, [])
+        if forma is not None:
+            # El color va sobre las vigas mismas; las que no tienen contorno siguen como línea.
+            forma.point_data["valor"] = valores[forma.point_data["eje"]]
+            self.add_mesh(forma, ambient=0.3, name="vigas", render=False, **{**colores, "show_scalar_bar": False})
+            puntos = r["points"] + escala * r["u"]
+            linea = _lineas(puntos, pares)
+            if sin:
+                self.add_mesh(_lineas(puntos, pares[np.isin(pares[:, 0] // n, sin)]), color="#9aa5b1", line_width=4, render=False)
+        elif campo in ("u", "N", "T"):
             linea = _lineas(puntos, pares)
         else:
             # Diagrama perpendicular a cada elemento, como en los libros.

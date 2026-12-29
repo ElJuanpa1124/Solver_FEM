@@ -32,6 +32,8 @@ pytest
 - Use any consistent system of units (N, m, Pa or kN, m, kPa).
 - The local `x` axis goes from node i to node j. `Iz` bends in the local x-y plane and `Iy` in x-z. Without `y_axis`, the local `y` axis is horizontal.
 - Reactions are the forces of the support on the structure.
+- Sections: `standard_section("W12X26", units="in")` takes one of 1551 commercial profiles; `rectangular_section` `circular_section` `i_section` `channel_section` `angle_section` `tee_section` `box_section` `outline_section` and `section` define others. `change_section` replaces the one of existing elements.
+- The catalog comes from the packages `steelpy` and `structuralcodes`, both under the Apache 2.0 license; `herramientas/catalogo_perfiles.py` generates it.
 
 ## 3D solids
 
@@ -41,6 +43,10 @@ pytest
 |---|---|
 | Create | `box` `cylinder` `elliptic_cylinder` `cone` `sphere` `torus` `extrude` `revolve` `import_cad` (STEP, IGES, BREP) |
 | Modify | `unite` `subtract` `intersect` `split` `bond` `fillet` `chamfer` `move` `rotate` `copy` `delete` |
+| Prepare | `find_contacts` `find_interference` `find_gaps` `find_holes` `find_cavities` `find_connections`, and `imprint` `close_gap` `remove_faces` `extract_volume` |
+| Join different meshes | `find_ties` `find_spot_welds` `find_welds`, and `tie` `spot_weld` `weld` |
+| Convert to beams | `find_beams` `to_beams`: a `FrameModel` with the center lines and sections of slender bodies |
+| Repair | `find_stitches` `find_surface_gaps` `find_duplicate_faces` `find_bad_faces` `find_inexact_edges` `find_short_edges` `find_small_faces` `find_split_edges` `find_extra_edges` `find_smooth_faces`, and `stitch` `remove_surfaces` `repair_faces` `refine_edges` `collapse_edges` `remove_small_faces` `merge_edges` `remove_edges` `merge_faces` |
 | Select | `faces` `edges` `points`, with filters such as `x="max"`, `normal="z"`, `radius=5`, `inside=...`, and the operations `+` `-` `&` |
 | Mesh | `mesh_settings` (size, order, curvature) `refine` (face, edge, point, body, box or sphere) `divide_edges` `inflation` `face_mesh` `generate_mesh` (everything or only some bodies) `clear_mesh` `quality` |
 | Mesh method | `automatic_mesh` `mapped_mesh` (mapped hexahedra) `sweep_mesh` (hexahedra or prisms) `tetrahedra` (Delaunay, Frontal or HXT) `split_into_hexahedra` |
@@ -49,6 +55,7 @@ pytest
 
 - Two touching bodies are not bonded until you use `bond`. There is no contact with separation or friction.
 - Elements: tetrahedra, hexahedra, prisms and pyramids, linear or quadratic. Mapped hexahedra need bodies with six faces; `split` helps to obtain them. Pyramids connect hexahedra to tetrahedra.
+- Open CASCADE, through the package `cadquery-ocp-novtk`, repairs the geometry. Its license is LGPL 2.1 with an exception; its notices go with the program.
 - Gmsh generates the geometry and the mesh. Its license is GPL 2 or later, and it applies to the program when it is distributed with it.
 
 ## Thermal analysis

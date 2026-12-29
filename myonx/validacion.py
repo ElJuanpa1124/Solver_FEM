@@ -299,8 +299,9 @@ def ejecutar():
     from .validacion_mallado import CASOS as MALLADO
     from .validacion_solidos import CASOS as SOLIDOS
     from .validacion_termica import CASOS as TERMICOS
+    from .validacion_uniones import CASOS as UNIONES
 
-    return [(titulo, f()) for titulo, f in (*CASOS, *SOLIDOS, *TERMICOS, *MALLADO)]
+    return [(titulo, f()) for titulo, f in (*CASOS, *SOLIDOS, *TERMICOS, *MALLADO, *UNIONES)]
 
 
 def reporte(detalle=False):

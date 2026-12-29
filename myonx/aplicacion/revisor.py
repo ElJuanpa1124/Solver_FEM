@@ -8,10 +8,120 @@ from PySide6.QtWidgets import QAbstractItemView, QHBoxLayout, QLabel, QListWidge
 from ..errores import ModelError
 
 
-def ordenes(accion, dato, elegidos, modelo):
-    """Las líneas del script que aplican `accion` a los hallazgos elegidos (sus posiciones en la lista)."""
-    hacer = {"bond": _unir, "imprint": _imprimir, "subtract": _restar, "close": _cerrar, "fill": _rellenar}[accion]
-    return hacer(dato, [(k, dato["hallazgos"][k]) for k in sorted(elegidos)], modelo)
+# Correcciones que reciben un cuerpo y una selección de sus caras o aristas.
+EN_CUERPO = ("collapse_edges", "remove_small_faces", "merge_edges", "remove_edges", "refine_edges", "repair_faces", "merge_faces")
+
+
+def ordenes(accion, dato, elegidos, modelo, libre=lambda base: base):
+    """Las líneas del script que aplican `accion` a los hallazgos elegidos (sus posiciones en la lista).
+
+    `libre` da un nombre de variable que el script no usa.
+    """
+    elegidos = [(k, dato["hallazgos"][k]) for k in sorted(elegidos)]
+    if accion in EN_CUERPO:
+        return _corregir(accion, elegidos, modelo)
+    if accion == "stitch":
+        return _coser(elegidos, modelo, libre)
+    hacer = {
+        "bond": _unir, "imprint": _imprimir, "subtract": _restar, "close": _cerrar, "fill": _rellenar,
+        "remove_surfaces": _descartar, "tie": _atar, "spot_weld": _puntear,
+    }  # fmt: skip
+    if accion in CON_NOMBRE:
+        return CON_NOMBRE[accion](dato, elegidos, modelo, libre)
+    return hacer[accion](dato, elegidos, modelo)
+
+
+def _corregir(accion, elegidos, m):
+    """Una línea por cuerpo con todo lo elegido; al unir caras, una por cada grupo de caras vecinas."""
+    grupos = {}
+    for _, h in elegidos:
+        grupos.setdefault(h["cuerpos"][0], []).append(h["caras"])
+    if accion == "merge_faces":
+        return [f"{m}.{accion}({c}, {' + '.join(g)})" for c, x in grupos.items() for g in _grupos(x)]
+    return [f"{m}.{accion}({c}, {' + '.join(dict.fromkeys(e for g in x for e in g))})" for c, x in grupos.items()]
+
+
+def _opcion(dato, clave):
+    """Un argumento opcional de la búsqueda, para repetirlo en la operación."""
+    v = dato.get("argumentos", {}).get(clave, "")
+    return f", {clave}={v}" if v else ""
+
+
+def _atar(dato, elegidos, m):
+    return [f"{m}.tie({', '.join(h['cuerpos'])}{_opcion(dato, 'max_gap')})" for _, h in elegidos]
+
+
+def _por_pareja(elegidos):
+    grupos = {}
+    for _, h in elegidos:
+        grupos.setdefault(tuple(h["cuerpos"]), []).append(h)
+    return grupos.items()
+
+
+def _puntear(dato, elegidos, m):
+    """Una línea por pareja de cuerpos, con todos sus puntos."""
+    lineas = []
+    for (a, b), hs in _por_pareja(elegidos):
+        puntos = ", ".join(f"({', '.join(f'{v:.6g}' for v in h['punto'])})" for h in hs)
+        lineas.append(f"{m}.spot_weld({a}, {b}, [{puntos}], {dato['argumentos']['diameter']}{_opcion(dato, 'max_gap')})")
+    return lineas
+
+
+def _con_nombres(base, llamadas, libre):
+    """Guarda cada cuerpo nuevo en una variable, para poder usarlo después."""
+    nombre = libre(base)
+    return [f"{nombre if k == 0 else libre(f'{nombre}_{k + 1}')} = {x}" for k, x in enumerate(llamadas)]
+
+
+def _soldar(dato, elegidos, m, libre):
+    cateto = dato["argumentos"]["size"]
+    return _con_nombres("weld", [
+        f"{m}.weld({' + '.join(dict.fromkeys(e for h in hs for e in h['caras']))}, {b}, {cateto}{_opcion(dato, 'max_gap')})"
+        for (_, b), hs in _por_pareja(elegidos)
+    ], libre)  # fmt: skip
+
+
+def _extraer(dato, elegidos, m, libre):
+    return _con_nombres("volume", [
+        f"{m}.extract_volume({', '.join(h['cuerpos'])}, inside=({', '.join(f'{v:.6g}' for v in h['punto'])}))" for _, h in elegidos
+    ], libre)  # fmt: skip
+
+
+def _a_vigas(dato, elegidos, m, libre):
+    return _con_nombres("frame", [f"{m}.to_beams({', '.join(h['cuerpos'][0] for _, h in elegidos)})"], libre)
+
+
+CON_NOMBRE = {"weld": _soldar, "extract_volume": _extraer, "to_beams": _a_vigas}
+
+
+def _coser(elegidos, m, libre):
+    """Una línea por grupo de caras. Las rendijas elegidas de unas superficies se cierran juntas, con la mayor de tolerancia."""
+    rendijas, lineas = {}, []
+    for _, h in elegidos:
+        if h["clase"] == "surface gap":
+            rendijas.setdefault(h["superficies"], []).append(h)
+        else:
+            caras = "" if h["todas"] else f", {h['piezas']}"
+            lineas.append((h["cierra"], f"{m}.stitch({h['superficies']}{caras})"))
+    for s, hs in rendijas.items():
+        caras = sorted({k for h in hs for k in h["piezas"]})
+        lineas.append((True, f"{m}.stitch({s}, {caras}, tolerance={max(h['tolerancia'] for h in hs):.3g})"))
+    nombre = libre("solid")
+    # Si algo cierra, el sólido queda en una variable para poder usarlo después.
+    salida, n = [], 0
+    for cierra, x in lineas:
+        if cierra:
+            n += 1
+            x = f"{nombre if n == 1 else libre(f'{nombre}_{n}')} = {x}"
+        salida.append(x)
+    return salida
+
+
+def _descartar(dato, elegidos, m):
+    grupos = {}
+    for _, h in elegidos:
+        grupos.setdefault(h["superficies"], []).extend(h["piezas"])
+    return [f"{m}.remove_surfaces({s}, {sorted(set(ks))})" for s, ks in grupos.items()]
 
 
 def _grupos(parejas):

@@ -11,7 +11,7 @@ from pathlib import Path
 import gmsh
 import numpy as np
 
-from . import solidos, termico
+from . import soldadura, solidos, termico, uniones, vigas
 from .archivos import localizar
 from .errores import ModelError
 from .huella import huella, huella_geometria
@@ -19,7 +19,7 @@ from .informe import con_advertencias, informar
 from .mallador import ALGORITMO_2D, ALGORITMO_3D, Ajustes, Mallador, avances, ensamblar
 from .piezas import Piezas, Topologia
 from .propiedades import MaterialSolido, Pelicula, Serie
-from .revision import CERO, Revision, caras_de, distancia, sin_caras
+from .revision import CERO, DESVIO, Revision, Sueltas, _cerca, caras_de, distancia, sin_caras
 from .salida import leer_termico
 
 EJES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
@@ -87,6 +87,12 @@ class Body:
         return self.model.edges(self, **filtros)
 
 
+def _giro(e, a):
+    """Matriz de un giro de `a` radianes alrededor de la dirección e."""
+    K = np.array([[0, -e[2], e[1]], [e[2], 0, -e[0]], [-e[1], e[0], 0]])
+    return np.eye(3) + math.sin(a) * K + (1 - math.cos(a)) * K @ K
+
+
 class Selection:
     """Faces, edges or points that meet a condition.
 
@@ -130,6 +136,41 @@ class Selection:
         return sum(gmsh.model.occ.getMass(self.dim, i) for i in self.ids)
 
 
+class Surfaces:
+    """Imported faces that do not form a solid yet. Join them with `stitch`.
+
+    `pieces` is {number: face}. The numbers do not change when other faces are joined or removed.
+    """
+
+    def __init__(self, model, name, caras):
+        from . import reparacion
+
+        self.model, self.name = model, name
+        self.pieces = dict(enumerate(caras))
+        self.drawn = {}, {}  # números con que la ventana dibuja sus caras y sus aristas
+        p = np.vstack([reparacion.puntos_de(e) for f in caras for e in reparacion.aristas_de(f)])
+        self.size = float(np.linalg.norm(np.ptp(p, axis=0)))
+        self.tolerance = max(1e-5 * self.size, 1e-7)  # separación que se debe solo a cómo se escribió el archivo
+
+    def __repr__(self):
+        return f"<Surfaces {self.name}: {len(self.pieces)} faces>"
+
+    def __len__(self):
+        return len(self.pieces)
+
+    def groups(self, pieces=None):
+        """Lists of faces that are already joined; with `pieces`, only the groups that contain them."""
+        from . import reparacion
+
+        r = []
+        for k, f in self.pieces.items():
+            suyas = reparacion.Mapa((e, True) for e in reparacion.aristas_de(f))
+            tocan = [g for g in r if any(e in suyas for e in g[1])]
+            r = [g for g in r if not any(g is t for t in tocan)]
+            r.append((sum((g[0] for g in tocan), [k]), sum((g[1] for g in tocan), [e for e, _ in suyas.items()])))
+        return [sorted(g) for g, _ in r if pieces is None or set(g) & set(pieces)]
+
+
 class SolidModel:
     """3D solids: geometry, mesh, loads and linear static or thermal solution.
 
@@ -137,6 +178,7 @@ class SolidModel:
     join them with `bond` (each keeps its material) or `unite`.
     """
 
+    _con_unidad = False  # si ya se importó un archivo pidiendo una unidad
     _guardadas = None  # mallas de corridas anteriores: un objeto con leer(clave) y guardar(clave, dato)
 
     def __init__(self, name="model"):
@@ -146,6 +188,7 @@ class SolidModel:
         self._nombre = f"{name}-{next(_contador)}"
         gmsh.model.add(self._nombre)
         self.bodies: list[Body] = []
+        self.surfaces: list[Surfaces] = []  # caras importadas que no forman un sólido
         self.materials: dict[str, MaterialSolido] = {}
         self._material_de: dict[int, str] = {}  # por volumen
         self._descendientes: dict[int, list[int]] = {}
@@ -153,6 +196,8 @@ class SolidModel:
         self._termicas = []
         self._temperatura = None
         self._gravedad = np.zeros(3)
+        self._uniones = []  # [(una parte, la otra, holgura mayor, texto)]: mallas distintas que se mueven juntas
+        self._cordones = []  # [(cordón de soldadura, cuerpo del que toma el material, talla de su malla, sus uniones)]
         self._limpiar_malla_opciones()
         self._malla = None  # la de todos los sólidos; None si falta alguno o cambió un ajuste
         self._piezas, self._separados = Piezas(), frozenset()  # lo mallado, y qué volúmenes se pidieron aparte
@@ -280,22 +325,53 @@ class SolidModel:
         """Imports the solids of a STEP, IGES or BREP file and returns a list of bodies.
 
         `unit` ("M", "MM", "INCH") converts the dimensions of the file; without it the
-        numbers are kept.
+        numbers are kept. Faces that belong to no solid are added to `surfaces`: join them
+        with `stitch`.
         """
         ruta = Path(file)
         if not ruta.is_file():
             raise ModelError(f"file not found: {file}")
         self._activar()
-        gmsh.option.setString("Geometry.OCCTargetUnit", unit or "")
+        o, antes = gmsh.model.occ, set(gmsh.model.occ.getEntities())
+        # Sin pedir unidad, OpenCASCADE conservaría la que se pidió para otro archivo.
+        gmsh.option.setString("Geometry.OCCTargetUnit", unit or ("MM" if SolidModel._con_unidad else ""))
+        SolidModel._con_unidad = SolidModel._con_unidad or bool(unit)
         try:
-            ids = [t for d, t in gmsh.model.occ.importShapes(str(ruta)) if d == 3]
+            ids = [t for d, t in o.importShapes(str(ruta), highestDimOnly=False) if d == 3]
+            o.synchronize()
+            sueltas = self._sueltas(antes)
         except Exception as e:
+            o.remove([x for x in o.getEntities() if x not in antes], recursive=True)
+            o.synchronize()
             raise ModelError(f"could not read {ruta.name}: {e}") from None
         finally:
             gmsh.option.setString("Geometry.OCCTargetUnit", "")
-        if not ids:
-            raise ModelError(f"{ruta.name} contains no solids")
-        return [self._registrar([i], ruta.stem) for i in ids]
+        if not ids and not sueltas:
+            raise ModelError(f"{ruta.name} contains no solids or surfaces")
+        if sueltas:
+            self.surfaces.append(Surfaces(self, ruta.stem, sueltas))
+            informar(f"{ruta.name}: {len(sueltas)} faces do not form a solid. Join them with Stitch")
+        return [self._registrar([i], ruta.stem) for i in dict.fromkeys(ids)]
+
+    @staticmethod
+    def _sueltas(antes):
+        """Saca de Gmsh lo importado que no es de ningún volumen y devuelve sus caras."""
+        g = gmsh.model
+        nuevas = [x for x in g.occ.getEntities() if x not in antes and x[0] < 3]
+        libres = {d: [x for x in nuevas if x[0] == d and not len(g.getAdjacencies(*x)[0])] for d in range(3)}
+        caras = []
+        if libres[2]:
+            from . import reparacion
+
+            todas = reparacion.partes(reparacion.desde_gmsh(), reparacion.CARA)
+            pedidas = {t for _, t in libres[2]}
+            suyas = reparacion.emparejar(todas, sorted(t for _, t in g.getEntities(2)), 2)
+            caras = [f for f, t in suyas.items() if t in pedidas]
+        for d in (2, 1, 0):
+            vivos = set(g.occ.getEntities())
+            g.occ.remove([x for x in libres[d] if x in vivos], recursive=True)
+        g.occ.synchronize()
+        return caras
 
     def export_cad(self, file):
         """Saves the geometry (.step, .brep) or the mesh (.msh, .stl, .inp, ...)."""
@@ -524,6 +600,265 @@ class SolidModel:
                 r.setdefault(int(f), []).append(v)
         return {f: tuple(v) for f, v in r.items() if len(v) == 2}
 
+    # ---- uniones entre mallas distintas --------------------------------------------------
+    def tie(self, region, other, max_gap=None):
+        """Joins two regions that do not share nodes, such as faces that almost touch, without moving them.
+
+        region, other: faces, edges or bodies. Each part of one side that faces the other follows it, in
+        the structural and in the thermal analysis: a perfect joint, also across a gap. Two bodies are
+        joined at their facing faces. max_gap: farther parts stay free; without it, any distance is
+        accepted between faces or edges, and 1% of the model size between bodies.
+        """
+        lados = [self._lado(x) for x in (region, other)]
+        if max_gap is not None:
+            _positivo("max_gap", max_gap)
+        nombres = [x.name if isinstance(x, Body) else x.texto for x in (region, other)]
+        if all(isinstance(x, Selection) for x in (region, other)):
+            if region.dim == other.dim == 1 and not (region.ids - other.ids):
+                raise ModelError("the two regions are the same edges")
+            for x in (region, other):
+                self._ids(x, 1, 2)
+        elif region is other:
+            raise ModelError("tie needs two different bodies")
+        self._uniones.append((*lados, max_gap, f"Tie between {nombres[0]} and {nombres[1]}"))
+
+    def spot_weld(self, body, other, points, diameter, max_gap=None):
+        """Joins two bodies with spot welds of a given diameter at the points, on facing flat faces.
+
+        points: one point (x, y, z) or a list of them; each one is projected on both faces. The circle of
+        the spot is marked on both bodies and tied, so the rest of the faces stays free. max_gap: largest
+        distance between the two faces; by default, 1% of the model size.
+        """
+        (a,), (b,) = self._lista([body]), self._lista([other])
+        d = _positivo("diameter", diameter)
+        self._activar()
+        r = Revision(self)
+        maxima = 0.01 * r.talla if max_gap is None else _positivo("max_gap", max_gap)
+        lista = [_vector(p, "point") for p in ([points] if np.ndim(points) == 1 else points)]
+        pares = [x for x in r.enfrentadas(a, b, maxima) if all(soldadura.plano(f) for f in x)]
+        if not pares or not lista:
+            raise ModelError(f"{a.name} and {b.name} have no flat faces facing each other within {maxima:.3g}")
+        discos = []
+        for p in lista:
+            # De las caras que tienen el punto enfrente, las más cercanas.
+            sobre = []
+            for f, g in pares:
+                q = [np.array(gmsh.model.getClosestPoint(2, i, list(p))[0]) for i in (f, g)]
+                if all(gmsh.model.isInside(2, i, list(x)) for i, x in zip((f, g), q)):
+                    sobre.append((sum(np.linalg.norm(x - p) for x in q), q, soldadura.plano(f)[1]))
+            if not sobre:
+                raise ModelError(f"the point ({', '.join(f'{v:.4g}' for v in p)}) is not between facing faces of the two bodies")
+            discos.append(min(sobre, key=lambda x: x[0])[1:])
+        o = gmsh.model.occ
+        for k, c in enumerate((a, b)):
+            antes = c.volume
+            caras = [(2, o.addDisk(*q[k], d / 2, d / 2, zAxis=list(n))) for q, n in discos]
+            sobran = self._cortar(c, caras)
+            if sobran:
+                o.remove(sobran, recursive=True)
+                o.synchronize()
+                raise ModelError(f"a spot weld of diameter {d:.4g} does not fit at one of the points: it crosses an edge of {c.name}")
+            if not math.isclose(c.volume, antes, rel_tol=1e-9):
+                raise ModelError("the spot welds changed the volume of the body")
+        for q, _ in discos:
+            lados = [self._en_lugar(c, x, math.pi * d * d / 4) for c, x in zip((a, b), q)]
+            if not all(x.ids for x in lados):
+                raise ModelError("two spot welds overlap; use a larger spacing")
+            self._uniones.append((*lados, None, f"Spot weld between {a.name} and {b.name}"))
+
+    def _en_lugar(self, cuerpo, centro, area):
+        """La cara de un cuerpo con ese centro y esa área."""
+        return Revision(self).caras({
+            f for f in self._caras_de(cuerpo)
+            if math.isclose(gmsh.model.occ.getMass(2, f), area, rel_tol=1e-6)
+            and np.linalg.norm(np.array(gmsh.model.occ.getCenterOfMass(2, f)) - centro) < 1e-3 * math.sqrt(area)
+        }, (cuerpo,))  # fmt: skip
+
+    def weld(self, edges, other, size, max_gap=None):
+        """Adds a fillet weld along edges of one body that rest on a flat face of another.
+
+        edges: straight or circular edges, for example the outline of the end of a tube on a plate.
+        size: leg of the bead, equal on both bodies. Returns the body of the bead, which is tied to both
+        and takes the material of the first one unless you assign another. max_gap: largest distance from
+        the edge to the other body; by default, 1% of the model size.
+        """
+        (b,), s = self._lista([other]), _positivo("size", size)
+        self._activar()
+        r = Revision(self)
+        maxima = 0.01 * r.talla if max_gap is None else _positivo("max_gap", max_gap)
+        # Las orillas de otros cordones caen en el mismo lugar que las del cuerpo soldado.
+        ids = self._ids(edges, 1)
+        ids = ids - {e for x, *_ in self._cordones if x.ids for e in x.edges().ids} or ids
+        duenos = [c for c in r.vivos if c is not b and ids <= c.edges().ids]
+        if not duenos:
+            raise ModelError("the edges must belong to one body, different from the other one")
+        a = min(duenos, key=lambda c: len(c.ids))
+        caras = {c: self._caras_de(c) for c in (a, b)}
+        hallados = {
+            x.arista: x for c, x in soldadura.rincones(caras, a, b, r.enfrentadas(a, b, maxima), maxima + CERO) if c is a
+        }  # fmt: skip
+        if faltan := ids - hallados.keys():
+            if {frozenset((i, j)) for i in a.ids for j in b.ids} & self._pares():
+                raise ModelError(f"{a.name} and {b.name} are already bonded; a weld joins bodies that are not")
+            raise ModelError(
+                f"{len(faltan)} of the edges form no open corner with {b.name}. A fillet weld goes on an edge that rests on a "
+                "face, where that face continues beyond it"
+            )
+        volumenes, uniones_ = [], []
+        for i in sorted(ids):
+            x = hallados[i]
+            if not x.abierto(s):
+                raise ModelError(f"a bead of size {s:.4g} does not fit on {b.name} next to one of the edges")
+            v = soldadura.cordon(x, s)
+            volumenes.append(v)
+            uniones_.append((v, x.libre, x.base))
+        nuevo, antes = self._registrar(volumenes, "weld"), len(self._uniones)
+        r = Revision(self)
+        for v, libre, base in uniones_:
+            for cuerpo, f in ((a, libre), (b, base)):
+                mias = [g for g in caras_de(v) if r._de_frente(g, f, CERO)]
+                if not mias:
+                    self.delete(nuevo)
+                    raise ModelError("the bead would not rest on both bodies along the whole edge; the faces must be flat along it")
+                area = sum(gmsh.model.occ.getMass(2, g) for g in mias)
+                if area > gmsh.model.occ.getMass(2, f) * (1 + 1e-6):
+                    self.delete(nuevo)
+                    raise ModelError(f"a bead of size {s:.4g} is larger than the faces of {cuerpo.name} next to it")
+                self._uniones.append((
+                    r.caras(mias, (nuevo,)), r.caras({f}, (cuerpo,)), 1e-3 * s, f"Weld between {a.name} and {b.name}",
+                ))  # fmt: skip
+        self._cordones.append((nuevo, a, s, self._uniones[antes:]))
+        otros = [w for c in r.vivos if c not in (a, b, nuevo) and all(c is not x for x, *_ in self._cordones) for w in c.ids]
+        pisa = {r.de[w].name for v in nuevo.ids for w in otros if _cerca(r.cajas[v], r.cajas[w], 0) and r.encimados(v, w)}
+        if pisa:
+            informar(f"The bead goes through {' and '.join(sorted(pisa))}, and is not joined there")
+        return nuevo
+
+    def _lado(self, x):
+        if isinstance(x, Selection) and x.model is self and x.dim in (1, 2):
+            return x
+        if isinstance(x, Body):
+            return self._lista([x])[0]
+        raise ModelError("tie joins faces, edges or bodies of this model")
+
+    def _partes_de_union(self, a, b, maxima):
+        """Las selecciones que une un `tie`. De un cuerpo se toman las caras que están frente al otro lado."""
+        if isinstance(a, Selection) and isinstance(b, Selection):
+            return a, b
+        r = Revision(self)
+        maxima = 0.01 * r.talla if maxima is None else maxima
+        if isinstance(a, Body) and isinstance(b, Body):
+            pares = r.enfrentadas(a, b, maxima)
+        else:
+            cuerpo, zona = (a, b) if isinstance(a, Body) else (b, a)
+            ids = self._ids(zona, 1, 2)
+            propias = self._caras_de(cuerpo) - (ids if zona.dim == 2 else set())
+            pares = [
+                (f, g) if cuerpo is a else (g, f) for f in sorted(propias) for g in sorted(ids)
+                if distancia((2, f), (zona.dim, g))[0] <= maxima + CERO
+            ]  # fmt: skip
+        dims = [2 if isinstance(x, Body) else x.dim for x in (a, b)]
+        return [Selection(self, d, lambda k=k: {p[k] for p in pares}, "") for k, d in enumerate(dims)]
+
+    def _uniones_de_malla(self):
+        """Las uniones llevadas a la malla, o None si no hay."""
+        parejas = []
+        for a, b, maxima, texto in self._uniones:
+            for x in (a, b):
+                if isinstance(x, Body):
+                    self._vivo(x)
+            partes = self._partes_de_union(a, b, maxima)
+            ids = [x.ids for x in partes]
+            if not all(ids):
+                raise ModelError(f"{texto}: no faces of the bodies face each other" if any(isinstance(x, Body) for x in (a, b))
+                                 else f"{texto}: a region has no faces or edges now; if a body was moved or changed after, join it later")  # fmt: skip
+            nodos, caras = [], []
+            for x, i in zip(partes, ids):
+                f = i
+                if x.dim == 1:
+                    f = {int(t) for e in i for t in gmsh.model.getAdjacencies(1, e)[0]} if partes[0].dim == partes[1].dim else None
+                nodos.append(self._nodos(x))
+                caras.append(None if f is None else self._facetas(f))
+            if isinstance(a, Body) or isinstance(b, Body):
+                maxima = 0.01 * self._talla() if maxima is None else maxima
+            parejas.append(uniones.Pareja(tuple(nodos), tuple(caras), np.inf if maxima is None else maxima, texto, all(x.dim == 2 for x in partes)))
+        return uniones.Uniones(self._malla, parejas) if parejas else None
+
+    def _talla(self):
+        return Revision(self).talla
+
+    # ---- volumen interior ------------------------------------------------------------------
+    def find_cavities(self, *bodies):
+        """Interior volumes: closed voids, holes and passages, also those enclosed by several touching bodies.
+
+        Turn them into a body with `extract_volume`.
+        """
+        return Revision(self).cavidades(bodies)
+
+    def extract_volume(self, *bodies, inside):
+        """Creates a body that fills an interior volume, for example the fluid inside a tube.
+
+        bodies: the ones that enclose it; without them, all. inside: any point (x, y, z) of that volume. Its
+        openings are closed flush with the face where they are. The new body touches the walls without
+        being bonded to them, and does not include the space that other bodies occupy inside.
+        """
+        from . import cavidades
+
+        p = _vector(inside, "inside")
+        r = Revision(self)
+        # Un hueco puede ser parte del que encierran varios cuerpos juntos: el pedido es el mayor.
+        hallada = next((c for _, c in sorted(r.huecos(bodies), key=lambda x: -x[1].volumen) if cavidades.contiene(c, p)), None)
+        if hallada is None:
+            raise ModelError(
+                f"the point ({', '.join(f'{v:.4g}' for v in p)}) is not in an interior volume of the bodies: it has to be closed, "
+                "or open only through holes in their faces"
+            )
+        hechos = cavidades.libre_de(hallada, r.adentro(hallada))
+        if not hechos:
+            raise ModelError("the interior volume is already filled")
+        return self._registrar([self._traer(x) for x in hechos], "volume")
+
+    # ---- de sólidos a vigas -----------------------------------------------------------
+    def find_beams(self, *bodies):
+        """Slender bodies of constant section, which can be modeled as beams. Convert them with `to_beams`."""
+        return Revision(self).vigas(bodies)
+
+    def to_beams(self, *bodies, shear=True):
+        """Builds a `FrameModel` from straight bodies of constant section, one beam per body.
+
+        Each beam goes along the centroid of its body, with the exact properties of its section. Where two
+        bodies touch, their beams share a node: the ends are extended or trimmed to the axis of the other
+        body, and two axes that do not intersect are joined by a short beam. Without bodies it converts all
+        of them. The solids stay as they were; add the supports and loads to the new model.
+        """
+        cs = self._lista(bodies) if bodies else [c for c in self.bodies if c.ids]
+        self._activar()
+        ids = [(i, c.name) for c in cs for i in sorted(c.ids)]
+        ids = list({i: (i, n) for i, n in ids}.values())
+        if not ids:
+            raise ModelError("the model has no bodies")
+        materiales = self._material_por_volumen({i for i, _ in ids})
+        nombres = {id(m): n for n, m in self.materials.items()}
+        tramos = []
+        for i, n in ids:
+            t = vigas.tramo(i)
+            if t is None:
+                raise ModelError(
+                    f"{n} is not a straight body with a constant section between two flat ends. Fill its holes and remove the "
+                    "details at its ends first"
+                )
+            if t.largo < t.ancho:
+                raise ModelError(f"{n} is shorter than the width of its section, so it does not behave as a beam")
+            tramos.append(t)
+        cajas = [np.array(gmsh.model.occ.getBoundingBox(3, i)) for i, _ in ids]
+        d = 1e-6 * max(t.largo for t in tramos) + CERO
+        tocan = [
+            (a, b) for a, b in itertools.combinations(range(len(ids)), 2)
+            if (cajas[a][:3] <= cajas[b][3:] + d).all() and (cajas[b][:3] <= cajas[a][3:] + d).all()
+            and distancia((3, ids[a][0]), (3, ids[b][0]))[0] <= d
+        ]  # fmt: skip
+        return vigas.armar(self, tramos, tocan, [nombres[id(materiales[i])] for i, _ in ids], shear, [n for _, n in ids])
+
     # ---- preparación: buscar y corregir -----------------------------------------------
     def find_contacts(self, *bodies):
         """Pairs of bodies whose faces touch and are not bonded. Join them with `bond`.
@@ -550,6 +885,29 @@ class SolidModel:
         """Pairs of bodies that are bonded, with their shared faces."""
         return Revision(self).uniones(bodies)
 
+    def find_ties(self, *bodies, max_gap=None):
+        """Pairs of bodies not bonded that touch or are closer than `max_gap`. Join them with `tie`."""
+        r = Revision(self)
+        return r.por_unir(bodies, 0.01 * r.talla if max_gap is None else _positivo("max_gap", max_gap))
+
+    def find_spot_welds(self, *bodies, diameter, spacing=None, edge_distance=None, max_gap=None):
+        """Places for spot welds between facing flat faces, in rows. Create them with `spot_weld`.
+
+        spacing: between centers, by default 5 diameters. edge_distance: from the center to the edges, by
+        default 1.5 diameters.
+        """
+        r, d = Revision(self), _positivo("diameter", diameter)
+        paso = 5 * d if spacing is None else _positivo("spacing", spacing)
+        if paso < 1.05 * d:
+            raise ModelError("the spacing must be greater than the diameter")
+        borde = 1.5 * d if edge_distance is None else _positivo("edge_distance", edge_distance)
+        return r.puntos_de_soldadura(bodies, d, paso, borde, 0.01 * r.talla if max_gap is None else _positivo("max_gap", max_gap))
+
+    def find_welds(self, *bodies, max_gap=None):
+        """Edges of a body on a face of another one where a fillet weld fits. Create it with `weld`."""
+        r = Revision(self)
+        return r.cordones(bodies, 0.01 * r.talla if max_gap is None else _positivo("max_gap", max_gap))
+
     def close_gap(self, fixed, moving):
         """Moves `moving` along the shortest distance until one of its faces rests on `fixed`.
 
@@ -570,6 +928,7 @@ class SolidModel:
 
         def mover(v):
             gmsh.model.occ.translate([(3, i) for i in sorted(grupo)], *v)
+            self._llevar_soldaduras(grupo, lambda p: p + np.array(v))
             gmsh.model.occ.synchronize()
             self._olvidar_mallas()
 
@@ -631,6 +990,177 @@ class SolidModel:
         self._reemplazar({viejo: [nuevo]})
         return c
 
+    # ---- reparación -----------------------------------------------------------------------
+    def find_short_edges(self, *bodies, max_length=None):
+        """Edges up to `max_length`; by default, 1% of the model size or 10% of the thickness of the body. Fix: `collapse_edges`."""
+        return Revision(self).aristas_cortas(bodies, None if max_length is None else _positivo("max_length", max_length))
+
+    def find_small_faces(self, *bodies, max_width=None):
+        """Tiny or sliver faces, up to `max_width` wide. Fix: `remove_small_faces`."""
+        return Revision(self).caras_chicas(bodies, None if max_width is None else _positivo("max_width", max_width))
+
+    def find_split_edges(self, *bodies):
+        """Edges divided by points that are not needed. Fix: `merge_edges`."""
+        return Revision(self).aristas_partidas(bodies)
+
+    def find_extra_edges(self, *bodies):
+        """Edges between faces of the same surface, which are not needed to define the body. Fix: `remove_edges`."""
+        return Revision(self).aristas_sobrantes(bodies)
+
+    def find_inexact_edges(self, *bodies, min_error=None):
+        """Edges farther than `min_error` from the intersection of their faces. Fix: `refine_edges`."""
+        return Revision(self).aristas_imprecisas(bodies, None if min_error is None else _positivo("min_error", min_error))
+
+    def find_bad_faces(self, *bodies):
+        """Faces with geometric errors. Fix: `repair_faces`."""
+        return Revision(self).caras_danadas(bodies)
+
+    def find_smooth_faces(self, *bodies, max_angle=5):
+        """Pairs of neighboring faces that meet at less than `max_angle` degrees, without counting fillets. Fix: `merge_faces`."""
+        return Revision(self).caras_suaves(bodies, _positivo("max_angle", max_angle))
+
+    def find_stitches(self, tolerance=None):
+        """Groups of imported `surfaces` whose edges coincide within `tolerance`. Fix: `stitch`."""
+        return Sueltas(self).costuras(None if tolerance is None else _positivo("tolerance", tolerance))
+
+    def find_surface_gaps(self, max_gap=None):
+        """Edges of the imported `surfaces` that almost coincide. Fix: `stitch` with the gap as tolerance."""
+        return Sueltas(self).rendijas(None if max_gap is None else _positivo("max_gap", max_gap))
+
+    def find_duplicate_faces(self):
+        """Imported `surfaces` that occupy the same place as another. Fix: `remove_surfaces`."""
+        return Sueltas(self).repetidas()
+
+    def collapse_edges(self, body, edges):
+        """Turns each short edge into a point. Faces left without width disappear."""
+        return self._reparar(body, edges, 1, "collapse_edges", lambda r: r.colapsar_aristas)
+
+    def remove_small_faces(self, body, faces):
+        """Removes tiny or sliver faces and joins the ones around them."""
+        return self._reparar(body, faces, 2, "remove_small_faces", lambda r: r.quitar_caras_chicas)
+
+    def merge_edges(self, body, edges):
+        """Joins the parts of a divided edge, removing the points between the selected ones."""
+        return self._reparar(body, edges, 1, "merge_edges", lambda r: r.unir_aristas)
+
+    def remove_edges(self, body, edges):
+        """Removes edges that separate faces of the same surface; those faces become one."""
+        return self._reparar(body, edges, 1, "remove_edges", lambda r: r.quitar_aristas)
+
+    def refine_edges(self, body, edges):
+        """Computes the edges again as the exact intersection of their faces."""
+        return self._reparar(body, edges, 1, "refine_edges", lambda r: r.precisar_aristas)
+
+    def repair_faces(self, body, faces):
+        """Corrects faces with geometric errors, or builds them again on their outline."""
+        return self._reparar(body, faces, 2, "repair_faces", lambda r: r.reparar_caras)
+
+    def merge_faces(self, body, faces, max_deviation=None):
+        """Replaces neighboring faces by a single one, so the mesh does not have to follow the edges between them.
+
+        If they are not on the same surface the new face is an approximation, at most `max_deviation`
+        away from them (by default, 0.5% of the body size).
+        """
+        (c,) = self._lista([body])
+        a, b = c.box
+        mayor = DESVIO * float(np.linalg.norm(b - a)) if max_deviation is None else _positivo("max_deviation", max_deviation)
+
+        def con(r):
+            def unir(s, fs):
+                if len(fs) < 2:
+                    raise ModelError("merge_faces needs at least two faces")
+                hecho = r.unir_caras(s, fs, mayor)
+                if hecho and hecho[1] > 0:
+                    informar(f"The new face is at most {hecho[1]:.3g} away from the original ones")
+                return hecho and hecho[0]
+
+            return unir
+
+        return self._reparar(c, faces, 2, "merge_faces", con)
+
+    def _reparar(self, body, sel, dim, nombre, op):
+        """Aplica una corrección de `reparacion` a un cuerpo entero y sin unir."""
+        from . import reparacion
+
+        (c,) = self._lista([body])
+        self._activar()
+        que = "faces" if dim == 2 else "edges"
+        if len(c.ids) != 1 or any(p & c.ids for p in self._pares()):
+            raise ModelError(f"use {nombre} before splitting the body or bonding it to another one")
+        (viejo,) = c.ids
+        pieza = reparacion.Pieza(viejo)
+        formas = pieza.formas(self._ids(sel, dim), dim)
+        if not formas:
+            raise ModelError(f"the {que} do not belong to the body")
+        try:
+            s = op(reparacion)(pieza.solido, formas)
+        except ModelError:
+            raise
+        except Exception:  # OpenCASCADE no pudo con esa forma
+            s = None
+        if s is not None and not reparacion.se_malla(s) and reparacion.se_malla(pieza.solido):
+            s = None
+        if s is None:
+            raise ModelError(f"{nombre} could not fix these {que} without damaging the body. Select them in another combination")
+        nuevo = self._traer(s)
+        gmsh.model.occ.remove([(3, viejo)], recursive=True)
+        self._reemplazar({viejo: [nuevo]})
+        return c
+
+    @staticmethod
+    def _traer(solido):
+        from . import reparacion
+
+        try:
+            return reparacion.a_gmsh(solido)
+        except Exception as e:
+            raise ModelError(f"the resulting body is not valid: {e}") from None
+
+    def _suelta(self, surfaces, faces):
+        if not isinstance(surfaces, Surfaces) or surfaces.model is not self:
+            raise ModelError("expected one of the imported surfaces of this model, for example m.surfaces[0]")
+        ks = list(surfaces.pieces) if faces is None else [int(k) for k in faces]
+        faltan = [k for k in ks if k not in surfaces.pieces]
+        if faltan or not ks:
+            raise ModelError(f"{surfaces.name} has no face {faltan[0]}" if faltan else f"{surfaces.name} has no faces left")
+        return ks
+
+    def stitch(self, surfaces, faces=None, tolerance=None):
+        """Joins imported faces at their edges and returns the list of bodies that become closed.
+
+        faces: numbers of the faces to join, with those already joined to them; without it, all of them.
+        tolerance: largest gap between edges that is closed.
+        """
+        from . import reparacion
+
+        ks = self._suelta(surfaces, faces)
+        tol = surfaces.tolerance if tolerance is None else _positivo("tolerance", tolerance)
+        self._activar()
+        antes = surfaces.groups(ks)
+        ks = sorted({k for g in antes for k in g})
+        hechos = reparacion.coser([surfaces.pieces[k] for k in ks], tol)
+        if len(hechos) == len(antes) and not any(s for _, s, _ in hechos):
+            libres = sum(len(a) for *_, a in hechos)
+            if libres >= len(reparacion.libres([surfaces.pieces[k] for k in ks])):
+                raise ModelError(f"no edges of {surfaces.name} coincide within {tol:.3g}. Look for gaps with find_surface_gaps")
+        nuevos = []
+        for mapa, cerrados, _ in hechos:
+            for s in cerrados:
+                nuevos.append(self._registrar([self._traer(s)], surfaces.name))
+                if not reparacion.se_malla(s):
+                    informar(f"{nuevos[-1].name} cannot be meshed yet. Look for short edges, inexact edges and small faces in it")
+            for k, f in mapa.items():
+                if cerrados:
+                    del surfaces.pieces[ks[k]]
+                else:
+                    surfaces.pieces[ks[k]] = f
+        return nuevos
+
+    def remove_surfaces(self, surfaces, faces=None):
+        """Discards imported faces, by their numbers; without `faces`, all of them."""
+        for k in self._suelta(surfaces, faces):
+            surfaces.pieces.pop(k, None)
+
     def fillet(self, body, edges, radius):
         """Rounds the selected edges."""
         return self._borde(body, edges, lambda v, a: gmsh.model.occ.fillet(v, a, [radius]))
@@ -663,7 +1193,7 @@ class SolidModel:
         self._reemplazar({i: sorted(nuevos) for i in viejo})
         return c
 
-    def _transformar(self, bodies, op):
+    def _transformar(self, bodies, op, lugar):
         cs = self._lista(bodies)
         self._activar()
         ids = {i for _, i in self._dt(cs)}
@@ -671,19 +1201,28 @@ class SolidModel:
             raise ModelError("the body is bonded to another one; move them together")
         op(self._dt(cs))
         gmsh.model.occ.synchronize()
+        self._llevar_soldaduras(ids, lugar)
         self._olvidar_mallas()
         return cs[0] if len(cs) == 1 else cs
 
     def move(self, *bodies, vector):
         v = _vector(vector)
-        return self._transformar(bodies, lambda dt: gmsh.model.occ.translate(dt, *v))
+        return self._transformar(bodies, lambda dt: gmsh.model.occ.translate(dt, *v), lambda p: p + np.array(v))
 
     def rotate(self, *bodies, point, axis, angle):
         """Rotates by an angle in degrees about the axis through `point`."""
         p, e = _vector(point), _unitario(axis)
         return self._transformar(
-            bodies, lambda dt: gmsh.model.occ.rotate(dt, *p, *e, math.radians(angle))
-        )
+            bodies, lambda dt: gmsh.model.occ.rotate(dt, *p, *e, math.radians(angle)),
+            lambda x: p + (x - p) @ _giro(e, math.radians(angle)).T,
+        )  # fmt: skip
+
+    def _llevar_soldaduras(self, ids, f):
+        """Mueve también las marcas de las soldaduras, que reconocen a sus caras por el lugar que ocupan."""
+        for x in (x for u in self._uniones for x in u[:2]):
+            puntos, cuerpos = getattr(x, "lugar", (None, ()))
+            if puntos is not None and all(c.ids <= set(ids) for c in cuerpos):
+                puntos[:] = f(puntos)
 
     def copy(self, body, vector=(0, 0, 0)):
         """Independent copy of the body, displaced by `vector`, with the same material."""
@@ -707,6 +1246,10 @@ class SolidModel:
         for _, i in dt:
             self._material_de.pop(i, None)
         self._reemplazar({i: [] for _, i in dt})
+        # Con un cordón se van las uniones que lo sujetaban.
+        for c in [x for x in self._cordones if not x[0].ids]:
+            self._cordones.remove(c)
+            self._uniones = [u for u in self._uniones if all(u is not x for x in c[3])]
 
     # ---- selecciones -----------------------------------------------------------
     def faces(self, body=None, internal=False, **filtros):
@@ -1073,7 +1616,8 @@ class SolidModel:
                 nuevo("Threshold", InField=d, SizeMin=tam, SizeMax=general, DistMin=0, DistMax=max(transition, 1e-12))
             )
 
-        for region, tam, transition in self._locales:
+        cordones = [(c, talla, 0.0) for c, _, talla, _ in self._cordones if c.ids]
+        for region, tam, transition in (*self._locales, *cordones):
             if isinstance(region, Body):
                 self._vivo(region)
                 # Constant solo vale en las entidades indicadas; hay que incluir su frontera.
@@ -1167,7 +1711,8 @@ class SolidModel:
     def _clave_malla(self, ajustes, topo, faltan, previas):
         """Identifica la malla por todo lo que la define; None si algo no se puede comparar."""
         locales = []
-        for region, tam, transition in self._locales:
+        cordones = [(c, talla, 0.0) for c, _, talla, _ in self._cordones if c.ids]
+        for region, tam, transition in (*self._locales, *cordones):
             if isinstance(region, Body):
                 region = "body", self._vivo(region).ids
             elif isinstance(region, Selection):
@@ -1316,6 +1861,8 @@ class SolidModel:
 
     def _material_por_volumen(self, vivos):
         r = {i: self.materials[name] for i, name in self._material_de.items()}
+        for cordon, de, *_ in self._cordones:
+            r.update({i: r[j] for i in cordon.ids - r.keys() for j in sorted(de.ids & r.keys())[:1]})
         faltan = vivos - r.keys()
         if faltan and len(self.materials) != 1:
             raise ModelError(
@@ -1423,6 +1970,7 @@ class SolidModel:
         self._activar()
         mesh = self.mesh
         pr = termico.Problema(mesh, self._material_por_volumen({b.body for b in mesh.bloques}))
+        pr.uniones = self._uniones_de_malla()
         usadas = set()
         for kind, region, *v in self._termicas:
             if kind in ("temperature", "convection"):
@@ -1613,7 +2161,7 @@ class SolidModel:
             raise ModelError("gravity needs the density of every material")
         r = solidos.solve(
             mesh, materials, self._restricciones(), self._fuerzas(), self._gravedad, formulation, method,
-            *self._temperaturas(),
+            *self._temperaturas(), self._uniones_de_malla(),
         )  # fmt: skip
         return GeometryResults(self, r)
 
