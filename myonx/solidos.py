@@ -306,6 +306,8 @@ def comprobar_apoyos(mesh, Q, fijo, uniones=None):
     Los elementos unidos por caras forman piezas rígidas. Las piezas que solo
     comparten nodos sueltos o aristas pueden girar entre sí, y también se revisa.
     """
+    if uniones is not None:
+        uniones.preparar(fijo)
     claves, dueno, _ = mesh.caras_de_elementos()
     vista = _como_registro(claves)
     order = np.argsort(vista, kind="stable")

@@ -398,6 +398,7 @@ def _comprobar_sujecion(mesh, fijo, H, uniones=None):
     filas = np.concatenate([np.repeat(b.con[:, 0], b.con.shape[1]) for b in mesh.bloques])
     cols = np.concatenate([b.con.ravel() for b in mesh.bloques])
     if uniones is not None:
+        uniones.preparar(fijo)
         primeros = np.concatenate([b.con[:, 0] for b in mesh.bloques])
         filas, cols = np.r_[filas, uniones.de[:, 0]], np.r_[cols, primeros[uniones.de[:, 1]]]
     nc, pieza = connected_components(sp.coo_matrix((np.ones(len(filas)), (filas, cols)), (n, n)), False)

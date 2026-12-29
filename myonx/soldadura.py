@@ -209,7 +209,16 @@ def cordon(rincon, cateto):
         eje = np.cross(p1 - p, p2 - p)
         eje /= np.linalg.norm(eje)
         c = p + radio * np.cross(eje, tangente)
-        r = o.revolve([(2, cara)], *c, *eje, largo / radio)
+        angulo = largo / radio
+        if angulo < 1.01 * math.pi:
+            r = o.revolve([(2, cara)], *c, *eje, angulo)
+        else:
+            # En dos mitades: así ninguna cara se cierra sobre sí misma.
+            otra = o.copy([(2, cara)])
+            o.rotate(otra, *c, *eje, angulo / 2)
+            mitades = [[x for x in o.revolve(s, *c, *eje, angulo / 2) if x[0] == 3] for s in ([(2, cara)], otra)]
+            o.remove([(2, cara), *otra], recursive=True)
+            r = o.fuse(*mitades)[0]
     else:
         raise ModelError("a weld bead follows straight or circular edges")
     o.synchronize()

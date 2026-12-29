@@ -289,8 +289,12 @@ class FrameModel:
         )
         return n
 
-    def change_section(self, section, *elements):
-        """Gives another section to elements that already exist, for example a standard profile to a converted beam."""
+    def change_section(self, section, *elements, y_axis=None):
+        """Gives another section to elements that already exist, for example a standard profile to a converted beam.
+
+        y_axis: direction of the depth of the new section, as in `beam`. Without it, the local axes of the
+        element are kept; in the beams of `to_beams`, y is the direction in which the solid is stiffest.
+        """
         if section not in self.sections:
             raise ModelError(f"section {section!r} does not exist")
         if not elements:
@@ -302,9 +306,16 @@ class FrameModel:
             e = self.elements[n]
             if e.kind == "beam":
                 self._sirve(section)
-            R = e.R
-            if e.kind == "beam" and s.giro != e.section.giro:
-                R = np.array([R[0], *girar(np.eye(2), e.section.giro - s.giro) @ R[1:]])
+            R, giro = e.R, (s.giro - e.section.giro) if e.kind == "beam" else 0.0
+            if y_axis is not None:
+                try:
+                    R, giro = el.ejes_locales(self.nodes[e.i], self.nodes[e.j], y_axis)[0], s.giro if e.kind == "beam" else 0.0
+                except ValueError as x:
+                    raise ModelError(f"element {n}: {x}") from None
+                if self.kind != "space" and abs(R[2] @ [0, 0, 1]) < 1 - 1e-9:
+                    raise ModelError(f"in a {self.kind} model, y_axis must lie in the X-Y plane")
+            if giro:
+                R = np.array([R[0], *girar(np.eye(2), -giro) @ R[1:]])
             # Las cargas repartidas están en los ejes del elemento.
             e.q0, e.q1 = R @ e.R.T @ e.q0, R @ e.R.T @ e.q1
             e.section, e.R = s, R

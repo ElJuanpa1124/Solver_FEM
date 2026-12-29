@@ -1234,6 +1234,9 @@ def test_unir_dos_selecciones(ventana):
     v.comandos._agregar(), esperar(v)
     assert v.editor.codigo().endswith('m.tie(m.faces(lower, z="max"), m.faces(upper, z="min"))\n')
     assert v.escena["error"] is None
+    # La siguiente selección vuelve al primer campo.
+    v.vista.elegir([una]), v._selecciono()
+    assert [e.text() for e in v.comandos.entradas] == ['m.faces(lower, z="max")', "", ""]
 
 
 def test_de_solidos_a_vigas_y_un_perfil_del_catalogo(ventana):
@@ -1246,7 +1249,8 @@ def test_de_solidos_a_vigas_y_un_perfil_del_catalogo(ventana):
     assert v.comandos.tipo == "barras" and v.comandos.modelo == "frame" and v._modelo()["variable"] == "frame"
     v.real.setChecked(True)
     assert "vigas" in v.vista.renderer.actors and "barras" not in v.vista.renderer.actors
-    comando(v, "Standard profile", **{"Length unit of the model": '"mm"', "Name": "rolled"})
+    comando(v, "Standard profile", Name="rolled")
+    assert v.comandos.entradas[2].currentText() == '"mm"'  # por el módulo E del acero
     perfil = v.comandos.entradas[0]
     perfil.setText("IPE200")
     assert "A = 2851 mm²" in perfil.datos.text(), perfil.datos.text()
@@ -1264,6 +1268,11 @@ def test_de_solidos_a_vigas_y_un_perfil_del_catalogo(ventana):
     assert {"vigas", "solido"} <= set(v.vista.renderer.actors)
     v.real.setChecked(False)
     assert "vigas" not in v.vista.renderer.actors
+    # Al volver al sólido y cambiar de pestaña no se salta a la estructura.
+    v.que.setCurrentIndex(v.que.findText("Geometry of m"))
+    for apartado in ("thermal", "geometria", "structural", "geometria"):
+        v.poner_apartado(apartado)
+        assert (v.que.currentText(), v.comandos.modelo, v.comandos.tipo) == ("Geometry of m", "m", "solido"), apartado
 
 
 def test_un_solido_sin_material_no_se_convierte(ventana):

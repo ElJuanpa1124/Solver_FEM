@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import html
+import re
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPointF, Qt, Signal
@@ -340,7 +341,7 @@ class Comandos(QWidget):
                 e.addItems(c.opciones or self._opciones(self.escena, c.tipo))
                 e.setEditable(True)
                 if c.defecto:
-                    e.setCurrentText(c.defecto)
+                    e.setCurrentText(self._unidad() if c.clave == "units" else c.defecto)
                 if c.tipo == "termico":
                     e.setCurrentIndex(e.count() - 1)
                     e.lineEdit().setPlaceholderText("No thermal analysis in the script yet")
@@ -400,6 +401,16 @@ class Comandos(QWidget):
             self._escribio_material(self.entradas[0].currentText())
         self.pide_seleccion.emit(pide)
 
+    def _unidad(self):
+        """La última unidad que usó el script o, si no hay, la que corresponde al módulo E de sus materiales."""
+        usadas = re.findall(r"""units\s*=\s*["'](\w+)["']""", self.codigo)
+        if usadas and usadas[-1] in perfiles.UNIDADES:
+            return f'"{usadas[-1]}"'
+        E = max(self.escena.get("modulos", ()), default=0)
+        if 2.7e4 <= E <= 3.1e4 or 1e6 <= E < 1e8:  # ksi o psi
+            return '"in"'
+        return '"mm"' if 1e3 <= E < 1e6 else '"m"'
+
     def _unir_unidades(self):
         """El catálogo muestra las propiedades en la unidad elegida en el formulario."""
         perfil = next((e for e in self.entradas if isinstance(e, _Perfil)), None)
@@ -411,6 +422,7 @@ class Comandos(QWidget):
                     perfil.ver()
 
             unidad.currentTextChanged.connect(cambiar)
+            cambiar(unidad.currentText())
 
     def _poner_temperatura_actual(self):
         """Parte de lo que ya dice el script: agregar de nuevo reemplaza ese paso."""
@@ -551,3 +563,4 @@ class Comandos(QWidget):
         for c, e in zip(k.campos, self.entradas):
             if c.tipo in SELECCION:
                 e.setText("")
+        self._activo = next((i for i, c in enumerate(k.campos) if c.tipo in SELECCION), None)

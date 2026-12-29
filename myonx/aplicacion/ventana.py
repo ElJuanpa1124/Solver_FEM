@@ -954,7 +954,7 @@ class Ventana(QMainWindow):
             self.comandos.poner_tipo(self.comandos.tipo, apartado)
             self._olvidar_seleccion()
             self._llenar_modelo()
-            self._llenar_que("solve")
+            self._llenar_que("apartado")
         self._poner_barras()
 
     def _poner_barras(self):
@@ -1007,6 +1007,10 @@ class Ventana(QMainWindow):
             elegir = ["geometria", self._cual, ""]
         propias = [k for k, o in enumerate(opciones) if o[1] == "resultado" and hecho["resultados"][o[2]].get("model") == self._cual]
         ver = {"geometria": 0, "mesh": malla, "solidos": malla}.get(modo, propias[-1] if propias else len(opciones) - 1)
+        if modo == "apartado":  # al cambiar de pestaña se sigue en el mismo modelo
+            suyas = [k for k, o in enumerate(opciones) if (
+                o[2] if o[1] != "resultado" else hecho["resultados"][o[2]].get("model")) in (self._cual, None)]  # fmt: skip
+            ver = suyas[-1] if suyas else ver
         self.que.setCurrentIndex(next((k for k, o in enumerate(opciones) if list(o[1:]) == elegir), ver))
         self.que.blockSignals(False)
         self._ver()

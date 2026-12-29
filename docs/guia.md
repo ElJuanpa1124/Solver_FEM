@@ -129,7 +129,8 @@ fluid = m.extract_volume(tube, inside=(0, 0, 50))
 
 - The stresses next to a joint are approximate, within about one element: read them farther away, or use `bond` there.
 - Two parts of a face already joined to another one follow a single partner: the first joint in the script wins.
-- Join the bodies after moving or cutting them.
+- Join the bodies after cutting them. If you move welded bodies later, move them together with their beads.
+- A support or a temperature on one side of a joint also reaches the other body. If the meshes do not allow it, the solution stops and says what to change.
 - The rest of the faces stays free, without contact: under compression, welded bodies can overlap a little.
 
 ### Repairing the geometry
@@ -319,8 +320,8 @@ In the results you can see the deformed shape and the diagrams of axial force, s
 In a solid model, **Beams > Convert to beams** finds the straight bodies with a constant section, at least three times longer than wide. Choose them and press **Convert**. The program writes `frame = m.to_beams(...)` and shows the structure: its supports and loads are separate from those of the solids. Use the **Show** list to go back to the geometry.
 
 - Assign a material to the bodies first.
-- The section is exact, whatever its shape. **Change the section of beams** replaces it, for example with a standard profile.
-- Beams of bodies that touch share a node, at the intersection of their axes. If the axes do not intersect, a short beam joins them, and Messages says so.
+- The section is exact, whatever its shape. **Change the section of beams** replaces it, for example with a standard profile. The local y axis of a converted beam is the direction in which the solid is stiffest: for angles and tees, give the depth direction and check it with **Real sections**.
+- Beams of bodies that touch share a node, at the intersection of their axes. If the axes do not intersect, a short beam joins them, and Messages says so. Bodies that touch along their length are not connected, and Messages warns about it: unite them first.
 - To include bodies that you add later, delete the line from the script and convert again.
 
 The example `Solids to beams` compares both models of a portal frame.

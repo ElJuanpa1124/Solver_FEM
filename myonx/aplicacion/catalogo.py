@@ -491,8 +491,12 @@ BARRAS = [
     ),
     Comando(
         "Profiles", "Change the section of beams", "change_section",
-        (C("Section", "section"), C("Elements", "elementos", ayuda="Numbers separated by commas, such as 1, 2, 5.")),
-        nota="Gives another section to beams that already exist, for example a standard profile to beams converted from solids.",
+        (C("Section", "section"), C("Elements", "elementos", ayuda="Numbers separated by commas, such as 1, 2, 5."),
+         C("Depth direction", "vector", clave="y_axis", opcional=True,
+           ayuda="Direction of the depth of the new section, such as 0, 0, 1. Empty: the axes of the beam are kept.")),
+        nota="Gives another section to beams that already exist, for example a standard profile to beams converted from solids. In "
+        "those, the local y axis is the direction in which the solid is stiffest: with angles and tees, give the depth direction "
+        "and check it with Real sections.",
     ),
     Comando(
         "Properties", "Rectangular section", "rectangular_section",

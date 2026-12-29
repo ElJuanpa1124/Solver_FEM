@@ -19,7 +19,7 @@ from .informe import con_advertencias, informar
 from .mallador import ALGORITMO_2D, ALGORITMO_3D, Ajustes, Mallador, avances, ensamblar
 from .piezas import Piezas, Topologia
 from .propiedades import MaterialSolido, Pelicula, Serie
-from .revision import CERO, DESVIO, Revision, Sueltas, caras_de, distancia, sin_caras
+from .revision import CERO, DESVIO, Revision, Sueltas, _cerca, caras_de, distancia, sin_caras
 from .salida import leer_termico
 
 EJES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
@@ -85,6 +85,12 @@ class Body:
 
     def edges(self, **filtros):
         return self.model.edges(self, **filtros)
+
+
+def _giro(e, a):
+    """Matriz de un giro de `a` radianes alrededor de la dirección e."""
+    K = np.array([[0, -e[2], e[1]], [e[2], 0, -e[0]], [-e[1], e[0], 0]])
+    return np.eye(3) + math.sin(a) * K + (1 - math.cos(a)) * K @ K
 
 
 class Selection:
@@ -191,7 +197,7 @@ class SolidModel:
         self._temperatura = None
         self._gravedad = np.zeros(3)
         self._uniones = []  # [(una parte, la otra, holgura mayor, texto)]: mallas distintas que se mueven juntas
-        self._cordones = []  # [(cordón de soldadura, cuerpo del que toma el material, talla de su malla)]
+        self._cordones = []  # [(cordón de soldadura, cuerpo del que toma el material, talla de su malla, sus uniones)]
         self._limpiar_malla_opciones()
         self._malla = None  # la de todos los sólidos; None si falta alguno o cambió un ajuste
         self._piezas, self._separados = Piezas(), frozenset()  # lo mallado, y qué volúmenes se pidieron aparte
@@ -692,6 +698,8 @@ class SolidModel:
             x.arista: x for c, x in soldadura.rincones(caras, a, b, r.enfrentadas(a, b, maxima), maxima + CERO) if c is a
         }  # fmt: skip
         if faltan := ids - hallados.keys():
+            if {frozenset((i, j)) for i in a.ids for j in b.ids} & self._pares():
+                raise ModelError(f"{a.name} and {b.name} are already bonded; a weld joins bodies that are not")
             raise ModelError(
                 f"{len(faltan)} of the edges form no open corner with {b.name}. A fillet weld goes on an edge that rests on a "
                 "face, where that face continues beyond it"
@@ -704,7 +712,7 @@ class SolidModel:
             v = soldadura.cordon(x, s)
             volumenes.append(v)
             uniones_.append((v, x.libre, x.base))
-        nuevo = self._registrar(volumenes, "weld")
+        nuevo, antes = self._registrar(volumenes, "weld"), len(self._uniones)
         r = Revision(self)
         for v, libre, base in uniones_:
             for cuerpo, f in ((a, libre), (b, base)):
@@ -719,7 +727,11 @@ class SolidModel:
                 self._uniones.append((
                     r.caras(mias, (nuevo,)), r.caras({f}, (cuerpo,)), 1e-3 * s, f"Weld between {a.name} and {b.name}",
                 ))  # fmt: skip
-        self._cordones.append((nuevo, a, s))
+        self._cordones.append((nuevo, a, s, self._uniones[antes:]))
+        otros = [w for c in r.vivos if c not in (a, b, nuevo) and all(c is not x for x, *_ in self._cordones) for w in c.ids]
+        pisa = {r.de[w].name for v in nuevo.ids for w in otros if _cerca(r.cajas[v], r.cajas[w], 0) and r.encimados(v, w)}
+        if pisa:
+            informar(f"The bead goes through {' and '.join(sorted(pisa))}, and is not joined there")
         return nuevo
 
     def _lado(self, x):
@@ -769,7 +781,7 @@ class SolidModel:
                 caras.append(None if f is None else self._facetas(f))
             if isinstance(a, Body) or isinstance(b, Body):
                 maxima = 0.01 * self._talla() if maxima is None else maxima
-            parejas.append(uniones.Pareja(tuple(nodos), tuple(caras), np.inf if maxima is None else maxima, texto))
+            parejas.append(uniones.Pareja(tuple(nodos), tuple(caras), np.inf if maxima is None else maxima, texto, all(x.dim == 2 for x in partes)))
         return uniones.Uniones(self._malla, parejas) if parejas else None
 
     def _talla(self):
@@ -794,7 +806,8 @@ class SolidModel:
 
         p = _vector(inside, "inside")
         r = Revision(self)
-        hallada = next((c for _, c in sorted(r.huecos(bodies), key=lambda x: x[1].volumen) if cavidades.contiene(c, p)), None)
+        # Un hueco puede ser parte del que encierran varios cuerpos juntos: el pedido es el mayor.
+        hallada = next((c for _, c in sorted(r.huecos(bodies), key=lambda x: -x[1].volumen) if cavidades.contiene(c, p)), None)
         if hallada is None:
             raise ModelError(
                 f"the point ({', '.join(f'{v:.4g}' for v in p)}) is not in an interior volume of the bodies: it has to be closed, "
@@ -844,7 +857,7 @@ class SolidModel:
             if (cajas[a][:3] <= cajas[b][3:] + d).all() and (cajas[b][:3] <= cajas[a][3:] + d).all()
             and distancia((3, ids[a][0]), (3, ids[b][0]))[0] <= d
         ]  # fmt: skip
-        return vigas.armar(self, tramos, tocan, [nombres[id(materiales[i])] for i, _ in ids], shear)
+        return vigas.armar(self, tramos, tocan, [nombres[id(materiales[i])] for i, _ in ids], shear, [n for _, n in ids])
 
     # ---- preparación: buscar y corregir -----------------------------------------------
     def find_contacts(self, *bodies):
@@ -915,6 +928,7 @@ class SolidModel:
 
         def mover(v):
             gmsh.model.occ.translate([(3, i) for i in sorted(grupo)], *v)
+            self._llevar_soldaduras(grupo, lambda p: p + np.array(v))
             gmsh.model.occ.synchronize()
             self._olvidar_mallas()
 
@@ -1179,7 +1193,7 @@ class SolidModel:
         self._reemplazar({i: sorted(nuevos) for i in viejo})
         return c
 
-    def _transformar(self, bodies, op):
+    def _transformar(self, bodies, op, lugar):
         cs = self._lista(bodies)
         self._activar()
         ids = {i for _, i in self._dt(cs)}
@@ -1187,19 +1201,28 @@ class SolidModel:
             raise ModelError("the body is bonded to another one; move them together")
         op(self._dt(cs))
         gmsh.model.occ.synchronize()
+        self._llevar_soldaduras(ids, lugar)
         self._olvidar_mallas()
         return cs[0] if len(cs) == 1 else cs
 
     def move(self, *bodies, vector):
         v = _vector(vector)
-        return self._transformar(bodies, lambda dt: gmsh.model.occ.translate(dt, *v))
+        return self._transformar(bodies, lambda dt: gmsh.model.occ.translate(dt, *v), lambda p: p + np.array(v))
 
     def rotate(self, *bodies, point, axis, angle):
         """Rotates by an angle in degrees about the axis through `point`."""
         p, e = _vector(point), _unitario(axis)
         return self._transformar(
-            bodies, lambda dt: gmsh.model.occ.rotate(dt, *p, *e, math.radians(angle))
-        )
+            bodies, lambda dt: gmsh.model.occ.rotate(dt, *p, *e, math.radians(angle)),
+            lambda x: p + (x - p) @ _giro(e, math.radians(angle)).T,
+        )  # fmt: skip
+
+    def _llevar_soldaduras(self, ids, f):
+        """Mueve también las marcas de las soldaduras, que reconocen a sus caras por el lugar que ocupan."""
+        for x in (x for u in self._uniones for x in u[:2]):
+            puntos, cuerpos = getattr(x, "lugar", (None, ()))
+            if puntos is not None and all(c.ids <= set(ids) for c in cuerpos):
+                puntos[:] = f(puntos)
 
     def copy(self, body, vector=(0, 0, 0)):
         """Independent copy of the body, displaced by `vector`, with the same material."""
@@ -1223,6 +1246,10 @@ class SolidModel:
         for _, i in dt:
             self._material_de.pop(i, None)
         self._reemplazar({i: [] for _, i in dt})
+        # Con un cordón se van las uniones que lo sujetaban.
+        for c in [x for x in self._cordones if not x[0].ids]:
+            self._cordones.remove(c)
+            self._uniones = [u for u in self._uniones if all(u is not x for x in c[3])]
 
     # ---- selecciones -----------------------------------------------------------
     def faces(self, body=None, internal=False, **filtros):
@@ -1589,7 +1616,7 @@ class SolidModel:
                 nuevo("Threshold", InField=d, SizeMin=tam, SizeMax=general, DistMin=0, DistMax=max(transition, 1e-12))
             )
 
-        cordones = [(c, talla, 0.0) for c, _, talla in self._cordones if c.ids]
+        cordones = [(c, talla, 0.0) for c, _, talla, _ in self._cordones if c.ids]
         for region, tam, transition in (*self._locales, *cordones):
             if isinstance(region, Body):
                 self._vivo(region)
@@ -1684,7 +1711,7 @@ class SolidModel:
     def _clave_malla(self, ajustes, topo, faltan, previas):
         """Identifica la malla por todo lo que la define; None si algo no se puede comparar."""
         locales = []
-        cordones = [(c, talla, 0.0) for c, _, talla in self._cordones if c.ids]
+        cordones = [(c, talla, 0.0) for c, _, talla, _ in self._cordones if c.ids]
         for region, tam, transition in (*self._locales, *cordones):
             if isinstance(region, Body):
                 region = "body", self._vivo(region).ids
@@ -1834,7 +1861,7 @@ class SolidModel:
 
     def _material_por_volumen(self, vivos):
         r = {i: self.materials[name] for i, name in self._material_de.items()}
-        for cordon, de, _ in self._cordones:
+        for cordon, de, *_ in self._cordones:
             r.update({i: r[j] for i in cordon.ids - r.keys() for j in sorted(de.ids & r.keys())[:1]})
         faltan = vivos - r.keys()
         if faltan and len(self.materials) != 1:

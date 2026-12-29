@@ -26,32 +26,42 @@ class Pareja:
     caras: tuple  # None en el lado que solo puede ser el unido, como una arista
     maxima: float  # holgura que se acepta; infinito si cualquiera
     texto: str
+    de_frente: bool = True  # los dos lados son caras, y solo cuentan las que miran una hacia la otra
 
 
 class Uniones:
     """Matriz que da el movimiento de todos los nodos a partir de los que siguen libres."""
 
     def __init__(self, mesh, parejas):
-        self.mesh, self.n = mesh, len(mesh.nodes)
+        self.mesh, self.n, self.parejas = mesh, len(mesh.nodes), parejas
+        self._fijo = None
+
+    def preparar(self, fijo):
+        """Elige qué lado sigue al otro. `fijo` dice qué valores están impuestos, por nodo o por nodo y dirección."""
+        fijo = fijo.reshape(self.n, -1)
+        if self._fijo is not None and self._fijo.shape == fijo.shape and (self._fijo == fijo).all():
+            return
+        self._fijo = fijo.copy()
         self.unidos = np.zeros(self.n, bool)
         self._T = sp.identity(3 * self.n, format="csr")
         self._t = sp.identity(self.n, format="csr")
         self.de = np.zeros((0, 2), int)  # (nodo unido, elemento al que se une), para saber qué piezas se sujetan
-        duenos = _Duenos(mesh)
-        for p in parejas:
+        duenos = _Duenos(self.mesh)
+        for p in self.parejas:
             self._agregar(p, duenos)
 
     def _agregar(self, p, duenos):
         opciones = []
         for lado in (0, 1):
             if p.caras[1 - lado] is not None:
-                opciones.append(_Proyeccion(self.mesh, p.nodos[lado], p.caras[1 - lado], p.maxima))
+                opciones.append(_Proyeccion(self.mesh, p.nodos[lado], p.caras[1 - lado], p.maxima, duenos, p.caras[lado] if p.de_frente else None))
         # Se unen los nodos del lado que tiene más frente al otro: es el de malla más fina.
         pr = max(opciones, key=lambda x: len(x.nodos))
         if not len(pr.nodos):
             cerca = min(x.cerca for x in opciones)
             falta = f"; the closest points are {cerca:.3g} apart" if np.isfinite(cerca) else ""
             raise ModelError(f"{p.texto}: no part of one side faces the other" + (falta if np.isfinite(p.maxima) else ""))
+        pr = self._segun_apoyos(p, pr, opciones)
         propios = _nodos_de(pr.caras)
         libres = ~self.unidos[pr.nodos] & ~np.isin(pr.nodos, propios)
         if not libres.any():
@@ -82,11 +92,43 @@ class Uniones:
         self.de = np.vstack([self.de, np.column_stack([nodos, primero[si]])])
         informar(f"{p.texto}: {len(nodos)} nodes tied" + (f", largest gap {pr.d[libres][si].max():.3g}" if pr.d.max() > pr.tol else ""))
 
+    def _segun_apoyos(self, p, pr, opciones):
+        """Un valor impuesto en el lado que sigue al otro no pasaría a ese otro: entonces manda el lado que lo tiene."""
+        def perdidos(x):
+            """Cuántos nodos tienen impuesto algo que no está impuesto en el lugar al que siguen."""
+            pierde = np.zeros(len(x.nodos), bool)
+            for ig, (kind, con) in enumerate(x.caras):
+                s = np.flatnonzero(x.grupo == ig)
+                N = FORMAS[kind].N(x.xi[s])
+                libre = np.einsum("en,end->ed", np.abs(N), 1.0 - self._fijo[con[x.faceta[s]]])
+                pierde[s] = (self._fijo[x.nodos[s]] & (libre > 0.5)).any(1)
+            return pierde.sum() / max(len(pierde), 1)
+
+        pierde = perdidos(pr)
+        if not pierde:
+            return pr
+
+        def ancho(x):
+            return np.linalg.norm(np.ptp(self.mesh.nodes[x.nodos], axis=0)) if len(x.nodos) else -1.0
+
+        for x in opciones:
+            if x is not pr and ancho(x) >= 0.6 * ancho(pr) and (otro := perdidos(x)) < pierde:
+                pr, pierde = x, otro
+        if pierde > 0.2:
+            raise ModelError(
+                f"{p.texto}: a support or temperature prescribed on one side of the joint would not reach the other body. "
+                "Prescribe it on both sides, use smaller elements on the other side, or use bond"
+            )
+        if pierde:
+            informar(f"{p.texto}: {pierde:.0%} of its nodes keep the value prescribed on them and are not joined in that direction")
+        return pr
+
     def mecanica(self, Q, fijo):
         """(P, nodos y ejes que ya no son incógnita) en los ejes de cada nodo.
 
         Un nodo unido que además tiene apoyo lo conserva, y sigue a la otra parte en las demás direcciones.
         """
+        self.preparar(fijo)
         n = self.n
         axes = sp.bsr_matrix((Q, np.arange(n), np.arange(n + 1)), (3 * n, 3 * n)).tocsr()
         quita = self.unidos[:, None] & ~fijo
@@ -95,6 +137,7 @@ class Uniones:
 
     def termica(self, fijo):
         """(P, nodos que ya no son incógnita) para las temperaturas."""
+        self.preparar(fijo)
         quita = self.unidos & ~fijo
         return _sustituir(sp.identity(self.n, format="csr"), np.flatnonzero(quita), self._t[quita], False), quita
 
@@ -142,19 +185,22 @@ class _Duenos:
 class _Proyeccion:
     """Punto de unas facetas más cercano a cada nodo, si está frente a ellas."""
 
-    def __init__(self, mesh, nodos, caras, maxima):
+    def __init__(self, mesh, nodos, caras, maxima, duenos, propias=None):
+        """`propias` son las facetas de los nodos; con ellas, solo cuentan las que miran hacia afuera, unas a otras."""
         self.mesh, self.caras = mesh, caras
         x = mesh.nodes[nodos]
         n = len(nodos)
         d, grupo, faceta, xi = np.full(n, np.inf), np.full(n, -1), np.zeros(n, int), np.zeros((n, 2))
         self.tol = 1e-6 * max(np.linalg.norm(np.ptp(mesh.nodes[c[:, :3]], axis=1), axis=1).max() for _, c in caras)
         self.cerca = np.inf
+        suyas = None if propias is None else _normales_por_nodo(mesh, nodos, propias, duenos)
         for ig, (kind, con) in enumerate(caras):
             f = FORMAS[kind]
             X = mesh.nodes[con]
             centro = X.mean(1)
             radio = np.linalg.norm(X - centro[:, None], axis=2).max(1)
             arbol = cKDTree(centro)
+            afuera = None if propias is None else _hacia_afuera(mesh, kind, con, duenos)
             # Primero las de centro más cercano; después, para los que no quedaron frente a ninguna, más de ellas.
             for k in (8, 60):
                 falta = np.flatnonzero(~np.isfinite(d))
@@ -172,6 +218,11 @@ class _Proyeccion:
                     h = np.abs(np.einsum("ei,ei->e", r, normal))
                     lado = np.linalg.norm(r - np.einsum("ei,ei->e", r, normal)[:, None] * normal, axis=1)
                     de_frente = lado <= 0.02 * radio[e]
+                    if suyas is not None:
+                        # Las normales se oponen y lo que las separa está afuera; un traslape pequeño se acepta.
+                        encima = np.maximum(0.1 * radio[e], maxima if np.isfinite(maxima) else 0)
+                        de_frente &= np.einsum("eki,ei->ek", suyas[falta], afuera[e]).min(1) < -0.1
+                        de_frente &= np.einsum("ei,ei->e", r, afuera[e]) >= -encima - self.tol
                     if de_frente.any():
                         self.cerca = min(self.cerca, float(h[de_frente].min()))
                     total = np.linalg.norm(r, axis=1)
@@ -232,6 +283,32 @@ class _Proyeccion:
             A.data[np.abs(A.data) < 1e-12] = 0
             A.eliminate_zeros()
         return M, t, primero
+
+
+def _hacia_afuera(mesh, kind, con, duenos):
+    """Normal de cada faceta, en su centro, hacia afuera del elemento que la tiene."""
+    f, X = FORMAS[kind], mesh.nodes[con]
+    q = np.tile(np.mean(f.esquinas, axis=0), (len(con), 1)).astype(float)
+    t = np.einsum("eni,enj->eij", X, f.dN(q))
+    n = np.cross(t[..., 0], t[..., 1])
+    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None]
+    de, elemento = duenos(kind, con)
+    dentro = np.zeros((len(con), 3))
+    for b, bloque in enumerate(mesh.bloques):
+        s = de == b
+        dentro[s] = mesh.nodes[bloque.con[elemento[s]]].mean(1)
+    return n * np.where(np.einsum("ei,ei->e", X.mean(1) - dentro, n) < 0, -1.0, 1.0)[:, None]
+
+
+def _normales_por_nodo(mesh, nodos, caras, duenos):
+    """(nodos, k, 3): las normales de las facetas que tienen a cada nodo, repetidas hasta completar k."""
+    quien = np.concatenate([con.ravel() for _, con in caras])
+    n = np.vstack([np.repeat(_hacia_afuera(mesh, kind, con, duenos), con.shape[1], axis=0) for kind, con in caras])
+    orden = np.argsort(quien, kind="stable")
+    quien, n = quien[orden], n[orden]
+    desde, hasta = np.searchsorted(quien, nodos), np.searchsorted(quien, nodos, side="right")
+    cuantas = np.maximum(hasta - desde, 1)
+    return n[np.minimum(desde[:, None] + np.arange(cuantas.max()) % cuantas[:, None], len(n) - 1)]
 
 
 def _dentro(f, q):

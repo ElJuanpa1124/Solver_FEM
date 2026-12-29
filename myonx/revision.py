@@ -178,7 +178,9 @@ class Revision:
             d = np.abs(datos(fs)[:, None] - pedidas[None])
             return {f for f, si in zip(fs, ((d[..., 0] <= area) & (d[..., 1:] <= tol).all(-1)).any(1)) if si}
 
-        return Selection(self.m, dim, buscar, f"{len(pedidas)} {'faces' if dim == 2 else 'edges'}")
+        s = Selection(self.m, dim, buscar, f"{len(pedidas)} {'faces' if dim == 2 else 'edges'}")
+        s.lugar = pedidas[:, 1:], cuerpos  # para que una soldadura siga a sus cuerpos si se mueven
+        return s
 
     def juntar(self, hallados, kind, texto, valor=sum):
         """Un hallazgo por pareja de cuerpos, aunque se toquen en varios de sus volúmenes."""
@@ -447,9 +449,12 @@ class Revision:
             t = vigas.tramo(v, calcular=False)
             if t is None or t.largo < 3 * t.ancho:
                 continue
+            m = next(iter(self.m.materials.values())) if len(self.m.materials) == 1 else self.m.materials.get(self.m._material_de.get(v))
             sin = v not in self.m._material_de and len(self.m.materials) != 1
             texto = f"{c.name}: length {t.largo:.4g}, section area {t.propiedades.A:.4g}"
             falla = "assign a material to it first" if sin else ""
+            if m and not falla and (m.E is None or not (m.E.constante and m.nu.constante)):
+                falla = "its material needs a constant E and nu"
             salida.append(Finding("beam", (c,), self.caras(caras_de(v), (c,)), t.largo, texto, problem=falla))
         return salida
 

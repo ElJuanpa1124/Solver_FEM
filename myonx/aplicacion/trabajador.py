@@ -513,6 +513,7 @@ def _barras(m, variable):
         "cargas": {n - 1: np.asarray(f, float) for n, f in m.cargas.items()},
         "materials": list(m.materials),
         "sections": list(m.sections),
+        "modulos": [x.E for x in m.materials.values()],
         **_forma_real(m),
     }
 

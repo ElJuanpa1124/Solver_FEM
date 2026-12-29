@@ -187,9 +187,11 @@ def test_puntos_de_soldadura(m):
     m.support(m.faces(a, x=0), "fixed"), m.force(m.faces(b, x="max"), (1000, 0, 0)), m.mesh_settings(8)
     r = m.solve()
     assert r.reactions.sum(0) == pytest.approx([-1000, 0, 0], abs=1e-3)
-    m.move(b, vector=(0, 0, 0.1))
-    with pytest.raises(ModelError, match="join it later"):
-        m.solve()
+    u = np.abs(r.u).max()
+    m.rotate(a, b, point=(0, 0, 0), axis="z", angle=90)  # los puntos siguen a sus cuerpos
+    m._apoyos.clear(), m._cargas.clear()
+    m.support(m.faces(a, y=0), "fixed"), m.force(m.faces(b, y="max"), (0, 1000, 0))
+    assert np.abs(m.solve().u).max() == pytest.approx(u, rel=0.02)
 
 
 def test_puntos_que_no_caben(m):
@@ -226,3 +228,112 @@ def test_cordon_que_no_cabe(m):
     with pytest.raises(ModelError, match="no open corner"):
         m.weld(m.edges(alma, z="max", x=0), base, 1)
     assert len(m.bodies) == 2 and not m._uniones
+
+
+# ---- casos que encontró la revisión ---------------------------------------------------------------------
+@pytest.mark.parametrize("tallas", [(6, 9), (9, 6)])
+@pytest.mark.parametrize("lado", [0, 1])
+def test_lo_impuesto_en_un_lado_llega_al_otro(tallas, lado):
+    m = SolidModel()
+    m.material("s", E=200e3, nu=0, conductivity=50)
+    c = m.box((0, 0, 0), (40, 20, 20)), m.box((40, 0, 0), (40, 20, 20))
+    for x, h in zip(c, tallas):
+        m.refine(x, h)
+    m.tie(*c)
+    cara = m.faces(c[lado], x=40)
+    m.temperature(m.faces(x=0), 0), m.temperature(m.faces(x=80), 0), m.temperature(cara, 100)
+    r = m.solve_thermal()
+    x, q = r.mesh.nodes[:, 0], np.ravel(r.nodal_heat)
+    assert [q[x < 1e-6].sum(), q[x > 80 - 1e-6].sum()] == pytest.approx([-50000, -50000])
+    m.support(m.faces(x=0)), m.support(m.faces(x=80)), m.support(cara, ux=0.01)
+    r = m.solve()
+    assert [r.reactions[x < 1e-6, 0].sum(), r.reactions[x > 80 - 1e-6, 0].sum()] == pytest.approx([-20000, -20000])
+    m.close()
+
+
+def test_lo_impuesto_que_no_puede_pasar_avisa():
+    m = SolidModel()
+    m.material("s", E=200e3, nu=0, conductivity=50)
+    placa, columna = m.box((0, 0, 0), (200, 200, 20)), m.box((95, 95, 20), (10, 10, 30))
+    m.refine(columna, 5), m.mapped_mesh(placa, 3, 3, 1)
+    m.tie(placa, columna)
+    m.temperature(m.faces(columna, z="min"), 100), m.convection(m.faces(placa, z=0), 10, 20)
+    with pytest.raises(ModelError, match="would not reach the other body"):
+        m.solve_thermal()
+    m.close()
+
+
+def test_unir_todas_las_caras_solo_une_las_que_se_miran(m):
+    a, b = m.box((0, 0, 0), (40, 40, 40)), m.box((40, 0, 0), (40, 40, 40))
+    m.mesh_settings(16), m.tie(m.faces(a), m.faces(b))
+    for e in "xyz":
+        m.support(m.faces(**{e: 0}), "normal")
+    m.traction(m.faces(x="max"), (10, 0, 0))
+    assert m.solve().u[:, 0].max() == pytest.approx(80 * 10 / 200e3, rel=5e-3)
+
+
+def test_el_hueco_de_varios_cuerpos_es_el_que_se_crea(m):
+    a, b = m.cylinder((0, 0, 0), "z", 10, 50), m.cylinder((0, 0, 50), "z", 10, 150)
+    m.subtract(a, m.cylinder((0, 0, 0), "z", 6, 50)), m.subtract(b, m.cylinder((0, 0, 50), "z", 6, 150))
+    h = next(x for x in m.find_cavities() if len(x.bodies) == 2)
+    assert m.extract_volume(a, b, inside=h.point).volume == pytest.approx(h.value)
+    assert h.value == pytest.approx(math.pi * 36 * 200)
+
+
+def test_un_cordon_circular_se_mueve_y_se_borra(m):
+    placa, tubo = m.box((-50, -50, -10), (100, 100, 10)), m.cylinder((0, 0, 0), "z", 20, 60)
+    m.subtract(tubo, m.cylinder((0, 0, 0), "z", 16, 60))
+    w = m.weld(m.edges(tubo, z="min", radius=20), placa, 3)
+    m.move(placa, tubo, w, vector=(10, 0, 0)), m.mesh_settings(15)
+    m.support(m.faces(placa, z=-10)), m.force(m.faces(tubo, z="max"), (0, 0, 100))
+    assert m.solve().reactions.sum(0) == pytest.approx([0, 0, -100], abs=1e-4)
+    m.delete(w), m.tie(placa, tubo)
+    assert m.solve().reactions.sum(0) == pytest.approx([0, 0, -100], abs=1e-4)
+
+
+def test_un_cordon_que_atraviesa_otro_cuerpo_avisa(m):
+    from myonx.informe import escuchar
+
+    base, alma = m.box((0, 0, 0), (100, 60, 10)), m.box((0, 27, 10), (100, 6, 50))
+    m.box((40, 33, 10), (6, 20, 50))
+    textos, antes = [], None
+    antes = escuchar(textos.append)
+    try:
+        m.weld(m.edges(alma, z=10, y=33), base, 4)
+    finally:
+        escuchar(antes)
+    assert any("goes through box 3" in t for t in textos), textos
+
+
+def test_vigas_lado_a_lado_y_muy_inclinadas(m):
+    a, b = m.box((0, 0, 0), (1000, 10, 20)), m.box((0, 10, 0), (1000, 10, 20))
+    f = m.to_beams(a, b)
+    assert sorted((e.i, e.j) for e in f.elements.values()) == [(1, 2), (3, 4)]
+    m.delete(a, b)
+    columna = m.box((-10, -10, 0), (20, 20, 1000))
+    larga = m.box((-10, -10, 0), (20, 20, 900))
+    m.rotate(larga, point=(0, 0, 0), axis="y", angle=12)
+    m.move(larga, vector=(0, 0, 200))
+    puntal = m.split(larga, (10, 0, 0), "x", bonded=False)[1]
+    f = m.to_beams(columna, puntal)
+    assert len(f.elements) == 3 and any(np.allclose(q[:2], 0, atol=1e-6) and 100 < q[2] < 300 for q in f.nodes.values())
+
+
+def test_orientar_la_seccion_que_reemplaza_a_otra():
+    m = FrameModel()
+    m.material("s", 200e3)
+    m.rectangular_section("r", 10, 20), m.tee_section("t", 50, 100, 6, 8)
+    m.node(0), m.node(1000), m.beam(1, 2, "s", "r", y_axis=(0, 1, 0))
+    m.change_section("t", 1, y_axis=(0, 0, 1))
+    m.support(1), m.load(2, fz=-1)
+    assert m.solve().displacement(2)[2] == pytest.approx(-(1000**3) / (3 * 200e3 * m.sections["t"].Iz))
+    with pytest.raises(ModelError, match="element 1"):
+        m.change_section("t", 1, y_axis=(1, 0, 0))
+
+
+def test_un_material_por_tabla_no_se_ofrece_para_vigas():
+    m = SolidModel()
+    m.material("s", E=[(20, 200e3), (400, 170e3)], nu=0.3)
+    m.box((0, 0, 0), (300, 20, 20))
+    assert "constant E" in m.find_beams()[0].problem
+    m.close()

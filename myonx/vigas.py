@@ -189,7 +189,7 @@ def _encadenar(trozos):
     return np.vstack([t[:-1] for t in r])
 
 
-def armar(modelo, tramos, tocan, materiales, shear):
+def armar(modelo, tramos, tocan, materiales, shear, nombres):
     """Un `FrameModel` con los tramos. `tocan` son las parejas de posiciones cuyos sólidos se tocan."""
     from .model import FrameModel
 
@@ -199,12 +199,14 @@ def armar(modelo, tramos, tocan, materiales, shear):
     for i, j in tocan:
         a, b = tramos[i], tramos[j]
         ta, tb = _cercanos(a, b)
-        margen = 0.75 * (a.ancho + b.ancho)
+        # Mientras más inclinada llega una a la otra, más lejos de su extremo quedan los ejes más cerca.
+        seno = max(np.linalg.norm(np.cross(a.eje, b.eje)), 0.05) if abs(a.eje @ b.eje) < 1 - 1e-6 else 1.0
+        margen = 0.75 * (a.ancho + b.ancho) / seno
         if not (-margen <= ta <= a.largo + margen and -margen <= tb <= b.largo + margen):
             sueltos.append((i, j))
             continue
-        juntas[i].append((ta, 0.75 * b.ancho))
-        juntas[j].append((tb, 0.75 * a.ancho))
+        juntas[i].append((ta, 0.75 * b.ancho / seno))
+        juntas[j].append((tb, 0.75 * a.ancho / seno))
         enlaces.append((i, ta, j, tb))
     nodos = []
 
@@ -249,7 +251,8 @@ def armar(modelo, tramos, tocan, materiales, shear):
     informar(f"Frame model: {len(tramos)} bodies, {len(r.nodes)} nodes, {len(r.elements)} beams, {len(usadas)} sections"
              + (f"; {largos} short beams join axes that do not intersect" if largos else ""))  # fmt: skip
     for i, j in sueltos:
-        informar(f"Bodies {i + 1} and {j + 1} touch along their sides, so their beams were not connected")
+        informar(f"Warning: {nombres[i]} and {nombres[j]} touch along their length, so their beams were not connected. "
+                 "Unite them first, or keep them as solids")
     return r
 
 
@@ -269,6 +272,8 @@ def _cercanos(a, b):
     if 1 - c * c < 1e-6:
         d = np.linalg.norm(a.extremos[:, None] - b.extremos[None], axis=2)
         i, j = np.unravel_index(d.argmin(), d.shape)
-        fuera = np.linalg.norm(np.cross(u, w)) > 0.5 * (a.ancho + b.ancho) or d.min() > 0.5 * (a.ancho + b.ancho)
+        s = np.sort((b.extremos - a.extremos[0]) @ u)
+        largo = min(s[1], a.largo) - max(s[0], 0.0)  # lo que van una al lado de la otra
+        fuera = largo > 0.5 * (a.ancho + b.ancho) or np.linalg.norm(np.cross(u, w)) > 0.5 * (a.ancho + b.ancho) or d.min() > 0.5 * (a.ancho + b.ancho)
         return (math.inf, math.inf) if fuera else (i * a.largo, j * b.largo)
     return (w @ u - (w @ v) * c) / (1 - c * c), ((w @ u) * c - w @ v) / (1 - c * c)
