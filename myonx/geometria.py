@@ -19,7 +19,7 @@ from .informe import con_advertencias, informar
 from .mallador import ALGORITMO_2D, ALGORITMO_3D, Ajustes, Mallador, avances, ensamblar
 from .piezas import Piezas, Topologia
 from .propiedades import MaterialSolido, Pelicula, Serie
-from .revision import CERO, Revision, caras_de, distancia, sin_caras
+from .revision import CERO, DESVIO, Revision, Sueltas, caras_de, distancia, sin_caras
 from .salida import leer_termico
 
 EJES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
@@ -130,6 +130,41 @@ class Selection:
         return sum(gmsh.model.occ.getMass(self.dim, i) for i in self.ids)
 
 
+class Surfaces:
+    """Imported faces that do not form a solid yet. Join them with `stitch`.
+
+    `pieces` is {number: face}. The numbers do not change when other faces are joined or removed.
+    """
+
+    def __init__(self, model, name, caras):
+        from . import reparacion
+
+        self.model, self.name = model, name
+        self.pieces = dict(enumerate(caras))
+        self.drawn = {}, {}  # números con que la ventana dibuja sus caras y sus aristas
+        p = np.vstack([reparacion.puntos_de(e) for f in caras for e in reparacion.aristas_de(f)])
+        self.size = float(np.linalg.norm(np.ptp(p, axis=0)))
+        self.tolerance = max(1e-5 * self.size, 1e-7)  # separación que se debe solo a cómo se escribió el archivo
+
+    def __repr__(self):
+        return f"<Surfaces {self.name}: {len(self.pieces)} faces>"
+
+    def __len__(self):
+        return len(self.pieces)
+
+    def groups(self, pieces=None):
+        """Lists of faces that are already joined; with `pieces`, only the groups that contain them."""
+        from . import reparacion
+
+        r = []
+        for k, f in self.pieces.items():
+            suyas = reparacion.Mapa((e, True) for e in reparacion.aristas_de(f))
+            tocan = [g for g in r if any(e in suyas for e in g[1])]
+            r = [g for g in r if not any(g is t for t in tocan)]
+            r.append((sum((g[0] for g in tocan), [k]), sum((g[1] for g in tocan), [e for e, _ in suyas.items()])))
+        return [sorted(g) for g, _ in r if pieces is None or set(g) & set(pieces)]
+
+
 class SolidModel:
     """3D solids: geometry, mesh, loads and linear static or thermal solution.
 
@@ -146,6 +181,7 @@ class SolidModel:
         self._nombre = f"{name}-{next(_contador)}"
         gmsh.model.add(self._nombre)
         self.bodies: list[Body] = []
+        self.surfaces: list[Surfaces] = []  # caras importadas que no forman un sólido
         self.materials: dict[str, MaterialSolido] = {}
         self._material_de: dict[int, str] = {}  # por volumen
         self._descendientes: dict[int, list[int]] = {}
@@ -280,22 +316,51 @@ class SolidModel:
         """Imports the solids of a STEP, IGES or BREP file and returns a list of bodies.
 
         `unit` ("M", "MM", "INCH") converts the dimensions of the file; without it the
-        numbers are kept.
+        numbers are kept. Faces that belong to no solid are added to `surfaces`: join them
+        with `stitch`.
         """
         ruta = Path(file)
         if not ruta.is_file():
             raise ModelError(f"file not found: {file}")
         self._activar()
+        o, antes = gmsh.model.occ, set(gmsh.model.occ.getEntities())
         gmsh.option.setString("Geometry.OCCTargetUnit", unit or "")
         try:
-            ids = [t for d, t in gmsh.model.occ.importShapes(str(ruta)) if d == 3]
+            ids = [t for d, t in o.importShapes(str(ruta), highestDimOnly=False) if d == 3]
+            o.synchronize()
+            sueltas = self._sueltas(antes)
         except Exception as e:
+            o.remove([x for x in o.getEntities() if x not in antes], recursive=True)
+            o.synchronize()
             raise ModelError(f"could not read {ruta.name}: {e}") from None
         finally:
             gmsh.option.setString("Geometry.OCCTargetUnit", "")
-        if not ids:
-            raise ModelError(f"{ruta.name} contains no solids")
-        return [self._registrar([i], ruta.stem) for i in ids]
+        if not ids and not sueltas:
+            raise ModelError(f"{ruta.name} contains no solids or surfaces")
+        if sueltas:
+            self.surfaces.append(Surfaces(self, ruta.stem, sueltas))
+            informar(f"{ruta.name}: {len(sueltas)} faces do not form a solid. Join them with Stitch")
+        return [self._registrar([i], ruta.stem) for i in dict.fromkeys(ids)]
+
+    @staticmethod
+    def _sueltas(antes):
+        """Saca de Gmsh lo importado que no es de ningún volumen y devuelve sus caras."""
+        g = gmsh.model
+        nuevas = [x for x in g.occ.getEntities() if x not in antes and x[0] < 3]
+        libres = {d: [x for x in nuevas if x[0] == d and not len(g.getAdjacencies(*x)[0])] for d in range(3)}
+        caras = []
+        if libres[2]:
+            from . import reparacion
+
+            todas = reparacion.partes(reparacion.desde_gmsh(), reparacion.CARA)
+            pedidas = {t for _, t in libres[2]}
+            suyas = reparacion.emparejar(todas, sorted(t for _, t in g.getEntities(2)), 2)
+            caras = [f for f, t in suyas.items() if t in pedidas]
+        for d in (2, 1, 0):
+            vivos = set(g.occ.getEntities())
+            g.occ.remove([x for x in libres[d] if x in vivos], recursive=True)
+        g.occ.synchronize()
+        return caras
 
     def export_cad(self, file):
         """Saves the geometry (.step, .brep) or the mesh (.msh, .stl, .inp, ...)."""
@@ -630,6 +695,168 @@ class SolidModel:
         gmsh.model.occ.remove([(3, viejo)], recursive=True)
         self._reemplazar({viejo: [nuevo]})
         return c
+
+    # ---- reparación -----------------------------------------------------------------------
+    def find_short_edges(self, *bodies, max_length=None):
+        """Edges up to `max_length`; by default, 1% of the model size or 10% of the thickness of the body. Fix: `collapse_edges`."""
+        return Revision(self).aristas_cortas(bodies, None if max_length is None else _positivo("max_length", max_length))
+
+    def find_small_faces(self, *bodies, max_width=None):
+        """Tiny or sliver faces, up to `max_width` wide. Fix: `remove_small_faces`."""
+        return Revision(self).caras_chicas(bodies, None if max_width is None else _positivo("max_width", max_width))
+
+    def find_split_edges(self, *bodies):
+        """Edges divided by points that are not needed. Fix: `merge_edges`."""
+        return Revision(self).aristas_partidas(bodies)
+
+    def find_extra_edges(self, *bodies):
+        """Edges between faces of the same surface, which are not needed to define the body. Fix: `remove_edges`."""
+        return Revision(self).aristas_sobrantes(bodies)
+
+    def find_inexact_edges(self, *bodies, min_error=None):
+        """Edges farther than `min_error` from the intersection of their faces. Fix: `refine_edges`."""
+        return Revision(self).aristas_imprecisas(bodies, None if min_error is None else _positivo("min_error", min_error))
+
+    def find_bad_faces(self, *bodies):
+        """Faces with geometric errors. Fix: `repair_faces`."""
+        return Revision(self).caras_danadas(bodies)
+
+    def find_smooth_faces(self, *bodies, max_angle=5):
+        """Pairs of neighboring faces that meet at less than `max_angle` degrees. Fix: `merge_faces`."""
+        return Revision(self).caras_suaves(bodies, _positivo("max_angle", max_angle))
+
+    def find_stitches(self, tolerance=None):
+        """Groups of imported `surfaces` whose edges coincide within `tolerance`. Fix: `stitch`."""
+        return Sueltas(self).costuras(None if tolerance is None else _positivo("tolerance", tolerance))
+
+    def find_surface_gaps(self, max_gap=None):
+        """Edges of the imported `surfaces` that almost coincide. Fix: `stitch` with the gap as tolerance."""
+        return Sueltas(self).rendijas(None if max_gap is None else _positivo("max_gap", max_gap))
+
+    def find_duplicate_faces(self):
+        """Imported `surfaces` that occupy the same place as another. Fix: `remove_surfaces`."""
+        return Sueltas(self).repetidas()
+
+    def collapse_edges(self, body, edges):
+        """Turns each short edge into a point. Faces left without width disappear."""
+        return self._reparar(body, edges, 1, "collapse_edges", lambda r: r.colapsar_aristas)
+
+    def remove_small_faces(self, body, faces):
+        """Removes tiny or sliver faces and joins the ones around them."""
+        return self._reparar(body, faces, 2, "remove_small_faces", lambda r: r.quitar_caras_chicas)
+
+    def merge_edges(self, body, edges):
+        """Joins the parts of a divided edge, removing the points between the selected ones."""
+        return self._reparar(body, edges, 1, "merge_edges", lambda r: r.unir_aristas)
+
+    def remove_edges(self, body, edges):
+        """Removes edges that separate faces of the same surface; those faces become one."""
+        return self._reparar(body, edges, 1, "remove_edges", lambda r: r.quitar_aristas)
+
+    def refine_edges(self, body, edges):
+        """Computes the edges again as the exact intersection of their faces."""
+        return self._reparar(body, edges, 1, "refine_edges", lambda r: r.precisar_aristas)
+
+    def repair_faces(self, body, faces):
+        """Corrects faces with geometric errors, or builds them again on their outline."""
+        return self._reparar(body, faces, 2, "repair_faces", lambda r: r.reparar_caras)
+
+    def merge_faces(self, body, faces, max_deviation=None):
+        """Replaces neighboring faces by a single one, so the mesh does not have to follow the edges between them.
+
+        If they are not on the same surface the new face is an approximation, at most `max_deviation`
+        away from them (by default, 0.5% of the body size).
+        """
+        (c,) = self._lista([body])
+        a, b = c.box
+        mayor = DESVIO * float(np.linalg.norm(b - a)) if max_deviation is None else _positivo("max_deviation", max_deviation)
+
+        def con(r):
+            def unir(s, fs):
+                if len(fs) < 2:
+                    raise ModelError("merge_faces needs at least two faces")
+                hecho = r.unir_caras(s, fs, mayor)
+                if hecho and hecho[1] > 0:
+                    informar(f"The new face is at most {hecho[1]:.3g} away from the original ones")
+                return hecho and hecho[0]
+
+            return unir
+
+        return self._reparar(c, faces, 2, "merge_faces", con)
+
+    def _reparar(self, body, sel, dim, nombre, op):
+        """Aplica una corrección de `reparacion` a un cuerpo entero y sin unir."""
+        from . import reparacion
+
+        (c,) = self._lista([body])
+        self._activar()
+        que = "faces" if dim == 2 else "edges"
+        if len(c.ids) != 1 or any(p & c.ids for p in self._pares()):
+            raise ModelError(f"use {nombre} before splitting the body or bonding it to another one")
+        (viejo,) = c.ids
+        pieza = reparacion.Pieza(viejo)
+        formas = pieza.formas(self._ids(sel, dim), dim)
+        if not formas:
+            raise ModelError(f"the {que} do not belong to the body")
+        s = op(reparacion)(pieza.solido, formas)
+        if s is None:
+            raise ModelError(f"{nombre} could not fix these {que} without damaging the body. Try with fewer of them")
+        nuevo = self._traer(s)
+        gmsh.model.occ.remove([(3, viejo)], recursive=True)
+        self._reemplazar({viejo: [nuevo]})
+        return c
+
+    @staticmethod
+    def _traer(solido):
+        from . import reparacion
+
+        try:
+            return reparacion.a_gmsh(solido)
+        except Exception as e:
+            raise ModelError(f"the repaired body is not valid: {e}") from None
+
+    def _suelta(self, surfaces, faces):
+        if not isinstance(surfaces, Surfaces) or surfaces.model is not self:
+            raise ModelError("expected one of the imported surfaces of this model, for example m.surfaces[0]")
+        ks = list(surfaces.pieces) if faces is None else [int(k) for k in faces]
+        faltan = [k for k in ks if k not in surfaces.pieces]
+        if faltan or not ks:
+            raise ModelError(f"{surfaces.name} has no face {faltan[0]}" if faltan else f"{surfaces.name} has no faces left")
+        return ks
+
+    def stitch(self, surfaces, faces=None, tolerance=None):
+        """Joins imported faces at their edges and returns the list of bodies that become closed.
+
+        faces: numbers of the faces to join, with those already joined to them; without it, all of them.
+        tolerance: largest gap between edges that is closed.
+        """
+        from . import reparacion
+
+        ks = self._suelta(surfaces, faces)
+        tol = surfaces.tolerance if tolerance is None else _positivo("tolerance", tolerance)
+        self._activar()
+        antes = surfaces.groups(ks)
+        ks = sorted({k for g in antes for k in g})
+        hechos = reparacion.coser([surfaces.pieces[k] for k in ks], tol)
+        if len(hechos) == len(antes) and not any(s for _, s, _ in hechos):
+            libres = sum(len(a) for *_, a in hechos)
+            if libres >= len(reparacion.libres([surfaces.pieces[k] for k in ks])):
+                raise ModelError(f"no edges of {surfaces.name} coincide within {tol:.3g}. Look for gaps with find_surface_gaps")
+        nuevos = []
+        for mapa, solido, _ in hechos:
+            if solido is not None:
+                nuevos.append(self._registrar([self._traer(solido)], surfaces.name))
+            for k, f in mapa.items():
+                if solido is None:
+                    surfaces.pieces[ks[k]] = f
+                else:
+                    del surfaces.pieces[ks[k]]
+        return nuevos
+
+    def remove_surfaces(self, surfaces, faces=None):
+        """Discards imported faces, by their numbers; without `faces`, all of them."""
+        for k in self._suelta(surfaces, faces):
+            surfaces.pieces.pop(k, None)
 
     def fillet(self, body, edges, radius):
         """Rounds the selected edges."""

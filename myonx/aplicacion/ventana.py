@@ -64,7 +64,7 @@ from ..salida import carpeta_de
 from . import catalogo, guion
 from .editor import Editor
 from .formulario import Comandos
-from .revisor import PanelRevision, ordenes
+from .revisor import EN_CUERPO, PanelRevision, ordenes
 from .vista import DIMENSION, NOMBRES, NOMBRES_BARRAS, Vista, sin_malla
 
 TITULO = "Myon-X"
@@ -831,8 +831,8 @@ class Ventana(QMainWindow):
             dato["hallazgos"] = [h for h in dato["hallazgos"] if not h["igual"]]
         hallazgos = dato["hallazgos"]
         for h in hallazgos:
-            if comando.accion == "fill" and None in h["caras"]:
-                h["problema"] = h["problema"] or "no filter distinguishes its faces; select them in the script"
+            if comando.accion in ("fill", *EN_CUERPO) and None in h["caras"]:
+                h["problema"] = h["problema"] or "no filter distinguishes it from the rest of the body; select it in the script"
         if dato["error"]:
             self.comandos.avisar(dato["error"])
             self.estado.setText(dato["error"])
@@ -860,7 +860,9 @@ class Ventana(QMainWindow):
         modelo = self._modelo()["variable"]
         codigo = self.editor.codigo()
         try:
-            for orden in ordenes(comando.accion, dato, self.panel_revision.elegidos(), modelo):
+            for orden in ordenes(
+                comando.accion, dato, self.panel_revision.elegidos(), modelo, lambda x: guion.nombre_libre(self.editor.codigo(), x)
+            ):
                 codigo, linea = guion.insertar(codigo, orden, "model", modelo, "geometria")
         except ModelError as e:
             self.panel_revision.avisar(str(e))
@@ -1017,6 +1019,9 @@ class Ventana(QMainWindow):
                  [(3, k)])
                 for k, c in enumerate(m["bodies"])
             ])  # fmt: skip
+            if m["surfaces"]:
+                filas = [(f"{s['name']}: {s['faces']} faces that do not form a solid", None) for s in m["surfaces"]]
+                rama("Surfaces (join them with Repair > Stitch)", filas)
             rama(MATERIALES, [
                 (n, [(3, k) for k, c in enumerate(m["bodies"]) if n in c["material"].split(", ")])
                 for n in m["materials"]

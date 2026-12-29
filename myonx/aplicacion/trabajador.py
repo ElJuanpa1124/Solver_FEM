@@ -141,20 +141,24 @@ def _revisar(orden, espacio, modelos, escenas, lugar, nombres):
         return {"error": texto, "hallazgos": [], "modelo": 0}
     r, k, nombre = [], 0, lambda c: nombres.get(id(c)) or f"{escenas[k]['variable']}.bodies[{c.model.bodies.index(c)}]"
     for h in hallazgos:
-        m = h.bodies[0].model
+        m = (h.surfaces or h.bodies[0]).model
         k = lugar[id(m)]
+        if h.surfaces:
+            r.append(_suelto(h, nombres.get(id(h.surfaces)) or f"{escenas[k]['variable']}.surfaces[{m.surfaces.index(h.surfaces)}]"))
+            continue
         escritos = [nombre(c) for c in h.bodies]
         texto = h.text
         for c, e in zip(h.bodies, escritos):
             texto = texto.replace(c.name, f"\0{escritos.index(e)}", 1)
         for i, e in enumerate(escritos):
             texto = texto.replace(f"\0{i}", e)
-        ids = sorted(h.faces.ids)
+        region = h.faces or h.edges
+        ids = sorted(region.ids)
         r.append({
             "clase": h.kind, "valor": h.value, "texto": texto, "cuerpos": escritos, "volumenes": [c.volume for c in h.bodies],
-            "ids": sorted((h.shown or h.faces).ids),
+            "ids": [(region.dim, i) for i in sorted((h.shown or region).ids)],
             "igual": h.matched, "problema": h.problem,
-            "caras": [escenas[k]["expresiones"].get((2, i)) for i in ids],
+            "caras": [escenas[k]["expresiones"].get((region.dim, i)) for i in ids],
         })  # fmt: skip
     dato = {"error": None, "hallazgos": r, "modelo": k, "uniones": [], "encimados": []}
     if r and r[0]["clase"] in ("contact", "gap"):
@@ -163,6 +167,16 @@ def _revisar(orden, espacio, modelos, escenas, lugar, nombres):
         if r[0]["clase"] == "contact":
             dato["encimados"] = [[nombre(c) for c in h.bodies] for h in m.find_interference()]
     return dato
+
+
+def _suelto(h, escrito):
+    """Un hallazgo entre las superficies importadas. Se señala por sus aristas, si las tiene, o por sus caras."""
+    caras, aristas = h.surfaces.drawn
+    return {
+        "clase": h.kind, "valor": h.value, "texto": h.text, "cuerpos": [], "volumenes": [], "igual": False, "problema": h.problem,
+        "ids": [(1, aristas[e]) for e in h.lines] or [(2, caras[k]) for k in h.pieces], "caras": [],
+        "superficies": escrito, "piezas": list(h.pieces), "todas": set(h.pieces) == set(h.surfaces.pieces), "cierra": h.closes,
+    }  # fmt: skip
 
 
 def _correr(codigo, archivo, modo, apartado, guardados, de_verdad):
@@ -243,7 +257,29 @@ def _solido(m, variable, nombres, modo=""):
         "mallas": {a or "": _malla(x) for a, x in mallas.items()},
     }
     escena.update(_geometria(m, escena["bodies"], variable))
+    escena["surfaces"] = [{"name": s.name, "faces": len(s)} for s in m.surfaces if len(s)]
+    if escena["surfaces"]:
+        _dibujar_sueltas(m, escena)
     return escena
+
+
+def _dibujar_sueltas(m, escena):
+    """Agrega al dibujo las superficies importadas. Sus caras y aristas llevan números negativos: no son de Gmsh."""
+    from .. import reparacion
+
+    n = 0
+    for s in m.surfaces:
+        if not len(s):
+            continue
+        ks = sorted(s.pieces)
+        puntos, triangulos, cara, segmentos, arista, cuales = reparacion.dibujar([s.pieces[k] for k in ks], s.size)
+        base = len(escena["points"])
+        escena["points"] = np.vstack([escena["points"], puntos])
+        for clave, x in (("triangles", triangulos + base), ("cara", -(cara + n + 1)), ("segmentos", segmentos + base),
+                         ("arista", -(arista + n + 1))):  # fmt: skip
+            escena[clave] = np.concatenate([escena[clave], x])
+        s.drawn = {k: -(i + n + 1) for i, k in enumerate(ks)}, reparacion.Mapa((e, -(i + n + 1)) for i, e in enumerate(cuales))
+        n += max(len(ks), len(cuales))
 
 
 def _caras_de(m, cuerpo):

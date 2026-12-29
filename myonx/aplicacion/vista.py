@@ -10,6 +10,7 @@ from PySide6.QtCore import QEvent, Qt, Signal
 
 FONDO = "#f4f5f7"
 SOLIDO = "#b8c4d2"
+SUELTA = "#d9c79e"  # caras importadas que no forman un sólido
 ELEGIDO = "#f5a623"
 HALLADO, CONFIRMADO = "#e6007e", "#00a651"  # lo que encontró una búsqueda y lo que se elige de ello
 BORDE = "#38424e"
@@ -83,7 +84,7 @@ class Vista(QtInteractor):
         self.modo_seleccion = "faces"
         self.seleccion = []  # [(dim, id)]; un cuerpo es (3, su posición en la lista)
         self._dibujo = None  # geometría que se puede elegir
-        self._revision = None  # (caras de cada hallazgo, los elegidos)
+        self._revision = None  # (qué se dibuja de cada hallazgo, los elegidos)
         self._resultado = None
         self._presion = None
         self._malla = None
@@ -150,12 +151,15 @@ class Vista(QtInteractor):
             if celda is None:
                 return None
             cara = int(g["cara"][celda])
+            if cara < 0:
+                return None  # una superficie suelta: solo se usa desde las búsquedas
             return (2, cara) if dim == 2 else next(((3, k) for k in self.cuerpos_de(cara)), None)
         # De lo que cae cerca del clic, lo más próximo que no esté tapado.
         if dim == 1:
             nombres, puntos = g["arista"][:, None].repeat(2, 1).ravel(), g["points"][g["segmentos"]]
             medios = puntos[:, :1] + (puntos[:, 1:] - puntos[:, :1]) * np.linspace(0, 1, 9)[None, :, None]
             nombres, puntos = np.repeat(g["arista"], 9), medios.reshape(-1, 3)
+            nombres, puntos = nombres[nombres > 0], puntos[nombres > 0]
         else:
             nombres = np.array(list(g["vertices"]), int)
             puntos = np.array(list(g["vertices"].values())).reshape(-1, 3)
@@ -246,6 +250,7 @@ class Vista(QtInteractor):
             self.talla = float(np.linalg.norm(np.ptp(p, axis=0)))
             caras = pv.PolyData.from_regular_faces(p, modelo["triangles"])
             colores = np.tile(np.array(pv.Color(SOLIDO).int_rgb, np.uint8), (len(modelo["cara"]), 1))
+            colores[modelo["cara"] < 0] = pv.Color(SUELTA).int_rgb
             for marca in modelo["marcas"]:
                 if marca["dim"] == 2:
                     colores[np.isin(modelo["cara"], marca["ids"])] = pv.Color(MARCAS[marca["clase"]]).int_rgb
@@ -282,21 +287,72 @@ class Vista(QtInteractor):
 
     # ---- revisión de una búsqueda ------------------------------------------------------
     def revisar(self, grupos, elegidos=()):
-        """Deja los cuerpos transparentes y resalta las caras de cada hallazgo, con otro color si está elegido."""
-        self._revision = [set(g) for g in grupos], set(elegidos)
+        """Deja los cuerpos transparentes y resalta lo que señala cada hallazgo, con otro color si está elegido.
+
+        Cada grupo es una lista de (dim, id) de caras o aristas.
+        """
+        if self._revision is None or self._revision[0] != grupos:
+            self._revision = grupos, set(elegidos), [self._senas(g) for g in grupos]
+        self._revision = grupos, set(elegidos), self._revision[2]
         self._actores["faces"].prop.opacity = 0.15
         for nombre in ("hallados", "confirmados"):
-            self.remove_actor(nombre, render=False)
-        verdes = set().union(*(g for k, g in enumerate(self._revision[0]) if k in self._revision[1]), set())
-        rosas = set().union(*self._revision[0], set()) - verdes
-        for ids, color, nombre in ((rosas, HALLADO, "hallados"), (verdes, CONFIRMADO, "confirmados")):
-            if ids:
-                self._resaltar(2, sorted(ids), color, nombre)
+            for parte in ("", " lineas", " puntos"):
+                self.remove_actor(nombre + parte, render=False)
+        verdes = [s for k, s in enumerate(self._revision[2]) if k in elegidos]
+        rosas = [s for k, s in enumerate(self._revision[2]) if k not in elegidos]
+        tapadas = set().union(*(s["faces"] for s in verdes), set())
+        p = self._dibujo["points"]
+        for senas, color, nombre, quitar in ((rosas, HALLADO, "hallados", tapadas), (verdes, CONFIRMADO, "confirmados", set())):
+            if caras := set().union(*(s["faces"] for s in senas), set()) - quitar:
+                self._resaltar(2, sorted(caras), color, nombre)
+            opciones = dict(color=color, ambient=0.4, pickable=False, render=False, reset_camera=False)
+            if len(lineas := np.vstack([np.zeros((0, 2), int), *(s["lineas"] for s in senas)])):
+                _adelantar(self.add_mesh(_lineas(p, lineas), line_width=6, name=f"{nombre} lineas", **opciones))
+            if puntos := [s["punto"] for s in senas if s["punto"] is not None]:
+                esferas = dict(point_size=16, render_points_as_spheres=True)
+                _adelantar(self.add_mesh(pv.PolyData(np.array(puntos)), name=f"{nombre} puntos", **esferas, **opciones))
         self.render()
 
+    def _senas(self, grupo):
+        """Con qué se señala un hallazgo: sus caras, sus líneas y, si es muy chico para verse, un punto."""
+        g = self._dibujo
+        caras, aristas = ({i for d, i in grupo if d == dim} for dim in (2, 1))
+        lineas = g["segmentos"][np.isin(g["arista"], sorted(aristas))]
+        if caras:
+            t = g["triangles"][np.isin(g["cara"], sorted(caras))]
+            lados = np.sort(np.vstack([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]]), axis=1)
+            unicos, veces = np.unique(lados, axis=0, return_counts=True)
+            borde, x = unicos[veces == 1], g["points"][t]
+            area = np.linalg.norm(np.cross(x[:, 1] - x[:, 0], x[:, 2] - x[:, 0]), axis=1).sum() / 2
+            largo = np.linalg.norm(np.diff(g["points"][borde], axis=1)[:, 0], axis=1).sum()
+            if 2 * area < 0.01 * self.talla * largo:  # una cara tan angosta solo se ve por su contorno
+                lineas = np.vstack([lineas, borde])
+        else:
+            t = lineas
+        punto = None
+        if len(t):
+            x = g["points"][t].reshape(-1, 3)
+            if np.linalg.norm(np.ptp(x, axis=0)) < 0.03 * self.talla:
+                punto = x.mean(0)
+        return {"faces": caras, "lineas": lineas, "punto": punto}
+
     def _hallazgo_en(self, x, y):
-        """El hallazgo bajo el clic. Si varios comparten la cara, primero uno sin elegir."""
-        cerca = None
+        """El hallazgo bajo el clic. Si varios comparten el lugar, primero uno sin elegir."""
+        _, elegidos, senas = self._revision
+        # Las líneas y los puntos son difíciles de tocar: cuenta el más cercano.
+        cerca = {}
+        for k, s in enumerate(senas):
+            extremos = self._dibujo["points"][s["lineas"]]
+            medios = extremos[:, :1] + (extremos[:, 1:] - extremos[:, :1]) * np.linspace(0, 1, 9)[None, :, None]
+            puntos = np.vstack([medios.reshape(-1, 3), *([s["punto"][None]] if s["punto"] is not None else [])])
+            if len(puntos):
+                px, _ = self._proyectar(puntos)
+                d = np.hypot(px[:, 0] - x, px[:, 1] - y).min()
+                if d < 14 * self.devicePixelRatioF():
+                    cerca[k] = round(float(d), 1), k in elegidos
+        if cerca:
+            return min(cerca, key=cerca.get)
+        toca = None
         for nombre in ("hallados", "confirmados"):
             actor = self.renderer.actors.get(nombre)
             if actor is None:
@@ -306,12 +362,11 @@ class Vista(QtInteractor):
             actor.SetPickable(False)
             if celda is not None:
                 fondo = self._proyectar(punto[None])[1][0]
-                if cerca is None or fondo < cerca[0]:
-                    cerca = fondo, int(actor.mapper.dataset.cell_data["cara"][celda])
-        if cerca is None:
+                if toca is None or fondo < toca[0]:
+                    toca = fondo, int(actor.mapper.dataset.cell_data["cara"][celda])
+        if toca is None:
             return None
-        grupos, elegidos = self._revision
-        con = [k for k, g in enumerate(grupos) if cerca[1] in g]
+        con = [k for k, s in enumerate(senas) if toca[1] in s["faces"]]
         return next((k for k in con if k not in elegidos), con[0])
 
     def _pintar_seleccion(self):

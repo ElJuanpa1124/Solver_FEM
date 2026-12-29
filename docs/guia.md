@@ -70,7 +70,7 @@ If only `near=((x, y, z), distance)` is left, the selection depends on fixed coo
 - `split` cuts a body with a plane. Use it to mesh with hexahedra or to load only part of a face.
 - `unite` merges bodies into one. `bond` joins them and each one keeps its material: this simulates a bonded contact.
 - Two touching bodies are **not** bonded until you use `bond`. There is no contact with separation or friction.
-- `import_cad` reads STEP, IGES and BREP files.
+- `import_cad` reads STEP, IGES and BREP files. If the file has faces that do not form a solid, they are shown in sand color: join them with **Repair > Stitch**.
 
 ### Preparing the geometry
 
@@ -102,6 +102,42 @@ for g in m.find_gaps(max_gap=0.1):
 for h in m.find_holes(max_radius=2):
     m.remove_faces(h.bodies[0], h.faces)
 m.imprint(plate, block)
+```
+
+### Repairing the geometry
+
+The **Repair** group works in the same way: find, choose and confirm. What is too small to see is marked with a dot. Repair a body before splitting it or bonding it.
+
+First, for files whose faces do not form a solid, in this order:
+
+| Tool | What it finds | What it does when you confirm |
+|---|---|---|
+| Duplicate faces | Faces that are in the file twice | Deletes the extra one |
+| Stitch | Faces whose edges coincide | Joins them; when they close a volume, it becomes a body |
+| Gaps between surfaces | Edges that almost coincide | Joins the faces across the gap |
+| Inexact edges | Edges that are not at the intersection of their faces, as after closing a gap | Computes them again |
+
+Then, for any body:
+
+| Tool | What it finds | What it does when you confirm |
+|---|---|---|
+| Bad faces | Faces with geometric errors | Corrects them, or builds them again on their outline |
+| Short edges | Edges that force tiny elements | Turns each one into a point |
+| Small faces | Tiny or sliver faces | Removes them and joins the ones around them |
+| Split edges | Edges divided by points that are not needed | Makes them one edge |
+| Extra edges | Edges between faces of the same surface | Removes them. It also undoes an imprint |
+| Merge faces | Faces that meet almost without an edge | Replaces them by a single one, so the mesh does not follow the line between them |
+
+Removing short edges and small faces moves the faces around them by about the size of the detail. **Merge faces** is an approximation when the faces are on different surfaces: Messages reports how far the new face is, at most 0.5% of the body size.
+
+```python
+m.import_cad("cover.step")
+m.stitch(m.surfaces[0])                      # returns the bodies that become closed
+for g in m.find_surface_gaps(max_gap=0.1):
+    print(g.text)
+solid = m.stitch(m.surfaces[0], tolerance=0.1)[0]
+for f in m.find_small_faces(solid):
+    print(f.text, f.problem)
 ```
 
 As the model is a script, you can use loops and formulas:

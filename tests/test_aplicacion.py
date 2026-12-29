@@ -1034,6 +1034,101 @@ def test_un_agujero_que_no_se_puede_llenar_no_se_elige(ventana):
     assert v.panel_revision.elegidos() == set() and not v.panel_revision.boton.isEnabled()
 
 
+ESCALON = """from myonx import SolidModel
+m = SolidModel()
+part = m.box((0, 0, 0), (100, 100, 10))
+m.unite(part, m.box((0, 0, 10), (50, 100, 0.1)))
+"""
+CORTADA = """from myonx import SolidModel
+m = SolidModel()
+part = m.extrude([(0, 0), (100, 0), (100, 50), (99.9, 50.1), (50, 80), (0, 50)], (0, 0, 20))
+"""
+IMPRESA = """from myonx import SolidModel
+m = SolidModel()
+part = m.box((0, 0, 0), (100, 100, 10))
+top = m.box((20, 20, 10), (20, 20, 10))
+m.imprint(part, top)
+m.delete(top)
+"""
+TECHO = """from myonx import SolidModel
+m = SolidModel()
+part = m.extrude([(0, 0), (100, 0), (100, 20), (50, 21), (0, 20)], (0, 0, 40))
+"""
+
+
+@pytest.mark.parametrize(
+    "titulo, codigo, espera, caras",
+    [
+        ("Small faces", ESCALON, "m.remove_small_faces(part, ", 7),
+        ("Short edges", CORTADA, "m.collapse_edges(part, ", 7),
+        ("Extra edges", IMPRESA, "m.remove_edges(part, ", 6),
+        ("Merge faces", TECHO, "m.merge_faces(part, ", 6),
+    ],
+)
+def test_reparar_desde_la_ventana(ventana, titulo, codigo, espera, caras):
+    v = ventana
+    buscar(v, titulo, codigo)
+    assert v.panel_revision.lista.count() >= 1 and v.editor.codigo() == codigo
+    v.panel_revision.todos.click()
+    v.panel_revision.boton.click(), esperar(v)
+    assert v.escena["error"] is None, v.escena["error"]
+    (nueva,) = v.editor.codigo()[len(codigo):].splitlines()
+    assert nueva.startswith(espera) and len(v.escena["modelos"][0]["bodies"][0]["faces"]) == caras
+
+
+def test_lo_diminuto_se_senala_con_un_punto_y_se_elige_en_la_vista(ventana):
+    v = ventana
+    buscar(v, "Short edges", CORTADA)
+    assert {"hallados lineas", "hallados puntos"} <= set(v.vista.renderer.actors)
+    v.vista.view_isometric(), v.vista.render()
+    x, y = pixel_de(v, (99.95, 50.05, 20))
+    v.vista.clic(x + 6, y)  # basta con hacer clic cerca
+    assert len(v.panel_revision.elegidos()) == 1 and "confirmados puntos" in v.vista.renderer.actors
+    v.panel_revision.cerrar.click()
+    assert not [a for a in v.vista.renderer.actors if a.startswith(("hallados", "confirmados"))]
+
+
+def test_coser_superficies_desde_la_ventana(ventana, tmp_path):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+    from OCP.BRepTools import BRepTools
+    from OCP.gp import gp_Trsf, gp_Vec
+    from OCP.TopLoc import TopLoc_Location
+
+    from myonx import SolidModel
+    from myonx import reparacion as r
+
+    k = SolidModel()
+    a = k.box((0, 0, 0), (100, 50, 20))
+    fs = [BRepBuilderAPI_Copy(f).Shape() for f in r.partes(r.Pieza(next(iter(a.ids))).solido, r.CARA)]
+    k.close()
+    t = gp_Trsf()
+    t.SetTranslation(gp_Vec(0, 0, 0.1))
+    alta = max(range(6), key=lambda i: r.medida(fs[i], 2)[1][2])
+    fs[alta] = fs[alta].Moved(TopLoc_Location(t))
+    ruta = tmp_path / "part.brep"
+    BRepTools.Write_s(r.juntar([*fs, BRepBuilderAPI_Copy(fs[0]).Shape()]), str(ruta))
+    v = ventana
+    codigo = f"from myonx import SolidModel\nm = SolidModel()\npart = m.import_cad({str(ruta)!r})\n"
+    buscar(v, "Duplicate faces", codigo)
+    m = v.escena["modelos"][0]
+    assert m["surfaces"] == [{"name": "part", "faces": 7}] and (m["cara"] < 0).all() and not m["bodies"]
+    v.vista.clic(*pixel_de(v, (50, 25, 0)))  # en la geometría normal estas caras no se eligen
+    assert v.vista.seleccion == []
+    for titulo in ("Duplicate faces", "Stitch", "Gaps between surfaces", "Inexact edges"):
+        comando(v, titulo)
+        v.comandos._agregar(), esperar(v)
+        assert v.revision, (titulo, v.estado.text())
+        v.panel_revision.todos.click()
+        v.panel_revision.boton.click(), esperar(v)
+        assert v.escena["error"] is None, v.escena["error"]
+    nuevas = v.editor.codigo()[len(codigo):].splitlines()
+    assert nuevas[0].startswith("m.remove_surfaces(m.surfaces[0], [") and nuevas[1].startswith("m.stitch(m.surfaces[0], [")
+    assert nuevas[2].startswith("solid = m.stitch(m.surfaces[0], [") and "tolerance=0.105" in nuevas[2]
+    assert nuevas[3].startswith("m.refine_edges(solid[0], ")
+    (b,) = v.escena["modelos"][0]["bodies"]
+    assert b["volume"] == pytest.approx(100 * 50 * 20.1) and v.escena["modelos"][0]["surfaces"] == []
+
+
 def test_la_guia_cabe_y_se_cierra_con_la_ventana(ventana):
     ventana._guia()
     g = ventana._ventana_guia

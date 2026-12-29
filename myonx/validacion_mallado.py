@@ -109,3 +109,30 @@ def choque():
     T = r.at((x, 0.005, 0.005))
     m.close()
     return _rel("T at 2 mm from the surface", T, exacta, 0.01)
+
+
+@caso("Stretched bar stitched from loose faces")
+def cosida():
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    from . import reparacion
+
+    m = SolidModel()
+    c = m.box((0, 0, 0), (0.4, 0.1, 0.1))
+    caras = [reparacion.copia(f) for f in reparacion.partes(reparacion.Pieza(*c.ids).solido, reparacion.CARA)]
+    m.delete(c)
+    with TemporaryDirectory() as d:
+        reparacion.escribir(reparacion.juntar(caras), Path(d) / "bar.brep")
+        m.import_cad(Path(d) / "bar.brep")
+    (c,) = m.stitch(m.surfaces[0])
+    m.material("m", 200e9, 0.3)
+    m.mesh_settings(size=0.05)
+    for eje, gdl in zip("xyz", ("ux", "uy", "uz")):
+        m.support(m.faces(**{eje: "min"}), gdl)
+    m.pressure(m.faces(x="max"), -100e6)
+    r = m.solve()
+    u = r.values(m.faces(x="max"), "ux")[1].mean()
+    v = c.volume
+    m.close()
+    return [*_rel("volume", v, 4e-3, 1e-9), *_rel("elongation", u, 100e6 / 200e9 * 0.4, 1e-6)]
