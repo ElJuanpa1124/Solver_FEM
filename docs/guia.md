@@ -156,6 +156,10 @@ In **Thermal** or **Structural**, right-click a solid, in the view or in the **M
 
 Each step stays in the script as `m.generate_mesh(body)` or `m.clear_mesh(body)`, in the order you did it. If you mesh a solid again and see two equal lines, do not delete the first one: its neighbors use those nodes. The example `Mesh methods`, in **File > Examples**, uses several methods in one part.
 
+### When the mesh is generated again
+
+**Solve** uses the mesh you already generated. It is made again only when something that defines it changes: the geometry or a mesh setting. Changing loads, supports or materials keeps it, and **Messages** says "using the one already generated". The program keeps these meshes while it is open: the first time you solve after opening it, the mesh is generated once.
+
 ### Is the mesh fine enough?
 
 Halve the element size and solve again. If the result changes little, it is enough. At a reentrant corner without a fillet, the stress grows without limit as you refine: add the real fillet.

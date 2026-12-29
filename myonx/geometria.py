@@ -14,7 +14,8 @@ import numpy as np
 from . import solidos, termico
 from .archivos import localizar
 from .errores import ModelError
-from .informe import informar
+from .huella import huella, huella_geometria
+from .informe import con_advertencias, informar
 from .mallador import ALGORITMO_2D, ALGORITMO_3D, Ajustes, Mallador, avances, ensamblar
 from .piezas import Piezas, Topologia
 from .propiedades import MaterialSolido, Pelicula, Serie
@@ -135,6 +136,8 @@ class SolidModel:
     join them with `bond` (each keeps its material) or `unite`.
     """
 
+    _guardadas = None  # mallas de corridas anteriores: un objeto con leer(clave) y guardar(clave, dato)
+
     def __init__(self, name="model"):
         if not gmsh.isInitialized():
             gmsh.initialize(interruptible=False)
@@ -152,6 +155,8 @@ class SolidModel:
         self._limpiar_malla_opciones()
         self._malla = None  # la de todos los sólidos; None si falta alguno o cambió un ajuste
         self._piezas, self._separados = Piezas(), frozenset()  # lo mallado, y qué volúmenes se pidieron aparte
+        self._diagonal = None  # de la caja que encierra al modelo
+        self._en_gmsh = None  # las piezas de la malla que tiene Gmsh
         self._analisis = None  # análisis en curso; None antes de llamar a `analisis`
         self._otros = {}  # {análisis: (ajustes, mallas)} de los que no están en curso
 
@@ -294,6 +299,11 @@ class SolidModel:
     def export_cad(self, file):
         """Saves the geometry (.step, .brep) or the mesh (.msh, .stl, .inp, ...)."""
         self._activar()
+        p = self._piezas
+        if Path(file).suffix.lower() not in (".step", ".stp", ".brep", ".iges", ".igs") and p.volumenes and self._en_gmsh is not p:
+            # Gmsh tiene la malla de otro análisis, o ninguna si esta se leyó de una corrida anterior.
+            ensamblar(p, Topologia(), p.order)
+            self._en_gmsh = p
         gmsh.write(str(file))
 
     # ---- operaciones ---------------------------------------------------------
@@ -769,6 +779,7 @@ class SolidModel:
     def _olvidar_mallas(self):
         """La geometría cambió: ninguna malla sirve."""
         nada = None, Piezas(), frozenset()
+        self._diagonal = None
         self._malla, self._piezas, self._separados = nada
         self._otros = {a: (ajustes, nada) for a, (ajustes, _) in self._otros.items()}
 
@@ -1014,9 +1025,23 @@ class SolidModel:
         )
         if not pedidos and previas.volumenes:
             informar(f"The mesh of {len(previas.volumenes)} separately meshed solids is kept")
-        piezas = mallador.generar(faltan, previas) if faltan else previas
-        mesh = ensamblar(piezas, mallador.topo, ajustes.order)
-        piezas.mesh = mesh
+        clave = self._clave_malla(ajustes, mallador.topo, faltan, previas) if self._guardadas else None
+        guardada = self._guardadas.leer(clave) if clave else None
+        if guardada:
+            piezas, advertencias = guardada
+            mesh = piezas.mesh
+            informar("Nothing that defines the mesh has changed: using the one already generated")
+            for texto in advertencias:
+                informar(texto)
+        else:
+            self._en_gmsh = None
+            piezas, advertencias = con_advertencias(
+                lambda: mallador.generar(faltan, previas) if faltan else previas
+            )
+            mesh = piezas.mesh = ensamblar(piezas, mallador.topo, ajustes.order)
+            piezas.order, self._en_gmsh = ajustes.order, piezas
+            if clave:
+                self._guardadas.guardar(clave, (piezas, advertencias))
         self._piezas = piezas
         # Completa y al día: si un ajuste cambió, los que no se pidieron aparte se hacen otra vez.
         vigente = self._malla is not None or not pedidos
@@ -1031,6 +1056,24 @@ class SolidModel:
             informar(f"{len(vivos - self._separados)} solids are still unmeshed; they are completed before solving")
         return mesh
 
+    def _clave_malla(self, ajustes, topo, faltan, previas):
+        """Identifica la malla por todo lo que la define; None si algo no se puede comparar."""
+        locales = []
+        for region, tam, transition in self._locales:
+            if isinstance(region, Body):
+                region = "body", self._vivo(region).ids
+            elif isinstance(region, Selection):
+                region = region.dim, self._ids(region, region.dim)
+            locales.append((region, tam, transition))
+        a = ajustes
+        try:
+            return huella(
+                huella_geometria(topo), a.general, a.min_size, a.curvature, a.order, a.metodos, a.divisiones, a.faces,
+                a.layers, locales, faltan, dict(previas.nodes), previas.elements, previas.layers, previas.siguiente,
+            )  # fmt: skip
+        except Exception:  # sin huella, por lo que sea, se malla como siempre
+            return None
+
     def clear_mesh(self, *bodies):
         """Removes the mesh of some bodies without changing the others. It is made again when meshing or solving."""
         pedidos = set().union(*(c.ids for c in self._lista(bodies)))
@@ -1044,13 +1087,17 @@ class SolidModel:
         self._separados -= pedidos
         self._malla = None
         if self._piezas.volumenes:
-            self._piezas.mesh = ensamblar(self._piezas, topo, self._general["order"])
+            p = self._piezas
+            p.order = self._general["order"]
+            p.mesh, self._en_gmsh = ensamblar(p, topo, p.order), p
 
     def _ajustes_del_mallador(self, vivos):
         """Traduce los ajustes a los números de volumen, cara y arista de Gmsh."""
-        a, b = np.array([gmsh.model.occ.getBoundingBox(3, i) for i in vivos]).reshape(-1, 2, 3).transpose(1, 0, 2)
+        if self._diagonal is None:  # se mide una vez: al mallar, Gmsh cambia un poco las cajas de lo curvo
+            a, b = np.array([gmsh.model.occ.getBoundingBox(3, i) for i in vivos]).reshape(-1, 2, 3).transpose(1, 0, 2)
+            self._diagonal = float(np.linalg.norm(b.max(0) - a.min(0)))
         g = self._general
-        general = g["size"] or float(np.linalg.norm(b.max(0) - a.min(0))) / 10
+        general = g["size"] or self._diagonal / 10
         r = Ajustes(general, g["min_size"] or general / 200, g["curvature"], g["order"], con_campos=bool(self._locales))
         r.campos = lambda: self._campos(general)
         for body, method, opciones in self._metodos:
