@@ -159,8 +159,9 @@ def test_imprimir_el_contorno_sin_unir(m):
     (x,) = m.find_contacts()
     assert x.value == pytest.approx(12)
     assert {round(gmsh.model.occ.getMass(2, i), 9) for i in x.faces.ids} == {12}
-    with pytest.raises(ModelError, match="same outline"):
-        m.imprint(a, b)
+    assert x.matched
+    m.imprint(a, b)  # otra vez no cambia nada
+    assert len(m.faces(a)) == 7
 
 
 def test_imprimir_en_los_dos(m):
@@ -192,3 +193,78 @@ def test_los_hallazgos_siguen_valiendo_tras_otra_operacion(m):
     for h in m.find_holes():
         m.remove_faces(c, h.faces)
     assert c.volume == pytest.approx(100)
+
+
+# ---- casos que encontró la revisión --------------------------------------------------------
+def test_piezas_casi_en_contacto(m):
+    a, b = m.box((0, 0, 0), (1000, 100, 100)), m.box((0, 0, 100.0005), (1000, 100, 100))
+    (x,) = m.find_gaps()
+    assert x.value == pytest.approx(0.0005)
+    m.close_gap(a, b)
+    assert len(m.find_contacts()) == 1
+    m.move(b, vector=(0, 0, -0.00005))
+    assert len(m.find_interference()) == 1
+
+
+def test_contacto_chico_en_una_placa_grande(m):
+    m.box((0, 0, 0), (10000, 1000, 100)), m.cylinder((50, 50, 100), "z", 5, 50)
+    (x,) = m.find_contacts()
+    assert x.value == pytest.approx(25 * math.pi)
+
+
+def test_cerrar_holgura_mueve_lo_unido(m):
+    a, b = m.box((0, 0, 0), (5, 5, 5)), m.box((5.1, 0, 0), (1, 5, 5))
+    c = m.box((6.1, 0, 0), (1, 5, 5))
+    m.bond(b, c)
+    m.close_gap(a, b)
+    assert c.box[0][0] == pytest.approx(6, abs=1e-6) and len(m.find_connections()) == 1
+    with pytest.raises(ModelError, match="bonded"):
+        m.close_gap(b, c)
+
+
+def test_cerrar_holgura_pide_apoyo_en_una_cara(m):
+    a = m.subtract(m.box((-5, -5, 0), (10, 10, 5)), m.cylinder((0, 0, -1), "z", 2.05, 7))
+    b = m.cylinder((0, 0, 0), "z", 2, 5)
+    with pytest.raises(ModelError, match="only at a line"):
+        m.close_gap(a, b)
+    assert b.center[:2] == pytest.approx([0, 0], abs=1e-9)
+
+
+def test_agujero_avellanado(m):
+    c = m.box((0, 0, 0), (20, 10, 5))
+    m.subtract(c, m.cylinder((15, 5, -1), "z", 1, 7), m.cone((15, 5, 4), (0, 0, 1), 1, 2))
+    (x,) = m.find_holes()
+    assert len(x.faces) == 2 and not x.problem
+    m.remove_faces(c, x.faces)
+    assert c.volume == pytest.approx(1000)
+
+
+def test_agujeros_que_no_se_pueden_llenar_lo_dicen(m):
+    c = m.box((0, 0, 0), (20, 10, 5))
+    m.subtract(c, m.cylinder((5, 5, -1), "z", 1, 7))
+    m.split(c, (12, 0, 0), "x")
+    antes = entidades()
+    (x,) = m.find_holes()
+    assert "before splitting" in x.problem and entidades() == antes
+
+
+def test_agujeros_cruzados(m):
+    c = m.box((0, 0, 0), (20, 20, 20))
+    m.subtract(c, m.cylinder((10, 10, -1), "z", 2, 22), m.cylinder((-1, 10, 10), "x", 1, 22))
+    h = sorted(m.find_holes(), key=lambda x: x.value)
+    juntas = h[0].faces
+    for x in h[1:]:
+        juntas += x.faces
+    for x in h:
+        if not x.problem:
+            m.remove_faces(c, x.faces)
+    for x in m.find_holes():
+        m.remove_faces(c, x.faces)
+    assert c.volume == pytest.approx(8000)
+
+
+def test_ranura_de_media_cana_no_es_un_agujero(m):
+    a = m.box((0, 0, 0), (20, 10, 10))
+    m.subtract(a, m.cylinder((0, 5, 10), "x", 2, 20))
+    m.imprint(a, m.cylinder((0, 5, 10), "x", 2, 10))
+    assert m.find_holes(a) == []

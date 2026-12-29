@@ -173,7 +173,7 @@ class Ventana(QMainWindow):
         self.pila = QStackedWidget()  # los comandos o, durante una revisión, lo que encontró
         self.pila.addWidget(self.comandos)
         self.pila.addWidget(self.panel_revision)
-        self.revision = None  # (comando, hallazgos) mientras se elige qué corregir
+        self.revision = None  # (comando, lo encontrado) mientras se elige qué corregir
         self.mensajes = QPlainTextEdit(readOnly=True, maximumBlockCount=20000)
         self.mensajes.setFont(self.editor.font())
         self._armar_parametros()
@@ -827,7 +827,12 @@ class Ventana(QMainWindow):
 
     def _abrir_revision(self, comando, dato):
         """Muestra lo encontrado sobre los cuerpos transparentes, para elegir y confirmar."""
+        if comando.accion == "imprint":
+            dato["hallazgos"] = [h for h in dato["hallazgos"] if not h["igual"]]
         hallazgos = dato["hallazgos"]
+        for h in hallazgos:
+            if comando.accion == "fill" and None in h["caras"]:
+                h["problema"] = h["problema"] or "no filter distinguishes its faces; select them in the script"
         if dato["error"]:
             self.comandos.avisar(dato["error"])
             self.estado.setText(dato["error"])
@@ -837,7 +842,7 @@ class Ventana(QMainWindow):
             self._renglon(f"◆ {comando.titulo}: nothing found")
             return
         self._llenar_que("geometria", ["geometria", dato["modelo"], ""])
-        self.revision = comando, hallazgos
+        self.revision = comando, dato
         self._mostrar(self._de_geometria, False)
         self.lado.setCurrentWidget(self.pila)
         self.pila.setCurrentWidget(self.panel_revision)
@@ -848,14 +853,14 @@ class Ventana(QMainWindow):
 
     def _pintar_revision(self):
         if self.revision:
-            self.vista.revisar([h["ids"] for h in self.revision[1]], self.panel_revision.elegidos())
+            self.vista.revisar([[] if h["problema"] else h["ids"] for h in self.revision[1]["hallazgos"]], self.panel_revision.elegidos())
 
     def _confirmar_revision(self):
-        comando, hallazgos = self.revision
+        comando, dato = self.revision
         modelo = self._modelo()["variable"]
         codigo = self.editor.codigo()
         try:
-            for orden in ordenes(comando.accion, hallazgos, self.panel_revision.elegidos(), modelo):
+            for orden in ordenes(comando.accion, dato, self.panel_revision.elegidos(), modelo):
                 codigo, linea = guion.insertar(codigo, orden, "model", modelo, "geometria")
         except ModelError as e:
             self.panel_revision.avisar(str(e))

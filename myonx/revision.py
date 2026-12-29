@@ -13,6 +13,9 @@ import gmsh
 import numpy as np
 
 
+CERO = 2e-7  # distancia a la que OpenCASCADE ya considera que dos caras se tocan
+
+
 @dataclass(frozen=True, eq=False)
 class Finding:
     """Something found in the geometry: the bodies and faces involved and a measure of it."""
@@ -23,6 +26,8 @@ class Finding:
     value: float  # área, volumen, distancia o radio, según el caso
     text: str
     shown: object = None  # las caras que mejor lo señalan, si no son todas; por ejemplo, la menor de las que se tocan
+    matched: bool = False  # en un contacto, si las dos caras ya tienen el mismo contorno
+    problem: str = ""  # por qué no se puede corregir, si se sabe
 
     def __repr__(self):
         return f"<{self.kind}: {self.text}>"
@@ -66,6 +71,48 @@ def distancia(a, b):
     """(distancia, vector que lleva el primero al segundo) entre dos entidades (dim, id)."""
     d, *p = gmsh.model.occ.getDistance(*a, *b)
     return d, np.array(p[3:]) - np.array(p[:3])
+
+
+def _sobre(f):
+    """Puntos repartidos en una cara curva, sin contar los que caen en un hueco de ella."""
+    g = gmsh.model
+    (u0, t0), (u1, t1) = g.getParametrizationBounds(2, f)
+    uv = [[u0 + (i + 0.5) / 6 * (u1 - u0), t0 + (j + 0.5) / 6 * (t1 - t0)] for i in range(6) for j in range(6)]
+    p = [list(g.getValue(2, f, q)) for q in uv]
+    return [x for x in p if g.isInside(2, f, x)]
+
+
+def sin_caras(v, caras):
+    """Copia del volumen `v` sin esas caras, extendiendo las de alrededor. None si OpenCASCADE no lo logra."""
+    o, tipo = gmsh.model.occ, gmsh.model.getType
+    pedidas = [(o.getMass(2, i), np.array(o.getCenterOfMass(2, i))) for i in caras]
+    curvas = [(tipo(2, i), _sobre(i)) for i in caras if tipo(2, i) != "Plane"]
+    caja = _caja(3, v)
+    tol = 1e-6 * float(np.linalg.norm(caja[1] - caja[0]))
+    try:
+        r = o.defeature([v], caras, removeVolume=False)
+    except Exception:
+        return None
+    o.synchronize()
+    nuevos = [t for d, t in r if d == 3 and t != v]
+
+    def esta(f, x):
+        # isInside proyecta el punto sobre la superficie: hay que ver también si está en ella.
+        cerca = np.array(gmsh.model.getClosestPoint(2, f, x)[0])
+        return np.linalg.norm(cerca - x) <= tol and gmsh.model.isInside(2, f, x)
+
+    def sigue(f):
+        """A veces OpenCASCADE no avisa que dejó una de las caras, igual o con otro contorno."""
+        a, p = o.getMass(2, f), np.array(o.getCenterOfMass(2, f))
+        if any(abs(a - s) <= tol * math.sqrt(s) and np.linalg.norm(p - q) <= tol for s, q in pedidas):
+            return True
+        return any(t == tipo(2, f) and any(esta(f, x) for x in puntos) for t, puntos in curvas)
+
+    if len(nuevos) == 1 and not any(sigue(f) for f in caras_de(nuevos[0])):
+        return nuevos[0]
+    o.remove([(3, t) for t in nuevos], recursive=True)
+    o.synchronize()
+    return None
 
 
 class Revision:
@@ -137,9 +184,12 @@ class Revision:
 
     def encimados(self, a, b):
         """Volumen que ocupan los dos a la vez; cero si solo se tocan."""
+        (a1, a2), (b1, b2) = self.cajas[a], self.cajas[b]
+        if (np.minimum(a2, b2) - np.maximum(a1, b1)).min() <= 2 * CERO:
+            return 0.0  # las cajas, que OpenCASCADE agranda un poco, solo se tocan
         v = _comun(3, a, b)
         menor = min(gmsh.model.occ.getMass(3, a), gmsh.model.occ.getMass(3, b))
-        return v if v > 1e-6 * menor else 0.0
+        return v if v > 1e-9 * menor else 0.0
 
     # ---- búsquedas ------------------------------------------------------------------
     def interferencias(self, bodies):
@@ -156,14 +206,24 @@ class Revision:
         ]
 
     def contactos(self, bodies):
-        hallados = []
-        for a, b in self.pares(bodies, self.tol):
+        hallados, iguales, masa = [], {}, gmsh.model.occ.getMass
+        for a, b in self.pares(bodies, CERO):
             pares = [
-                (f, g, area) for f, g in self._caras_cercanas(a, b, self.tol) if (area := _comun(2, f, g)) > self.tol * self.talla
+                (f, g, x) for f, g in self._caras_cercanas(a, b, CERO) if (x := _comun(2, f, g)) > self._minima(f, g)
             ]
             if pares and not self.encimados(a, b):
                 hallados.append((a, b, sum(x for *_, x in pares), {i for f, g, _ in pares for i in (f, g)}, self._menores(pares)))
-        return self.juntar(hallados, "contact", lambda v: f"contact area {v:.4g}")
+                iguales[a, b] = all(math.isclose(x, masa(2, i), rel_tol=1e-6) for f, g, x in pares for i in (f, g))
+        r = self.juntar(hallados, "contact", lambda v: f"contact area {v:.4g}")
+        for h in r:
+            suyos = [si for (a, b), si in iguales.items() if {self.de[a], self.de[b]} == set(h.bodies)]
+            object.__setattr__(h, "matched", all(suyos))
+        return r
+
+    @staticmethod
+    def _minima(f, g):
+        """Área desde la que dos caras se tocan de verdad, y no solo en un borde."""
+        return 1e-6 * min(gmsh.model.occ.getMass(2, i) for i in (f, g))
 
     @staticmethod
     def _menores(pares):
@@ -178,11 +238,11 @@ class Revision:
         hallados = []
         for a, b in self.pares(bodies, mayor):
             d, vector = distancia((3, a), (3, b))
-            if self.tol < d <= mayor:
-                hasta = d * (1 + 1e-6) + self.tol
+            if CERO < d <= mayor:
+                hasta = d * (1 + 1e-6) + CERO
                 pares = [x for x in self._caras_cercanas(a, b, hasta) if distancia((2, x[0]), (2, x[1]))[0] <= hasta]
                 # Las que quedarían en contacto; las de los lados solo comparten el borde más cercano.
-                frente = [x for x in pares if _comun(2, *x, mover=-vector) > self.tol * self.talla]
+                frente = [x for x in pares if _comun(2, *x, mover=-vector) > self._minima(*x)]
                 caras = {i for x in frente or pares for i in x}
                 hallados.append((a, b, d, caras, self._menores(frente or pares)))
         return self.juntar(hallados, "gap", lambda v: f"gap {v:.4g}", min)
@@ -198,16 +258,27 @@ class Revision:
     # ---- agujeros ---------------------------------------------------------------------
     def agujeros(self, bodies, mayor):
         salida = []
+        partidos = {i for p in self.pegados for i in p}
         for v in sorted(self.cuerpos(bodies)):
+            c = self.de[v]
             for caras, radio in self._agujeros_de(v):
-                if mayor is None or radio <= mayor * (1 + 1e-6):
-                    c = self.de[v]
-                    texto = f"{c.name}: hole, diameter {2 * radio:.4g}"
-                    salida.append(Finding("hole", (c,), self.caras(caras, (c,)), radio, texto))
+                if mayor is not None and radio > mayor * (1 + 1e-6):
+                    continue
+                falla = ""
+                if v in partidos or len(c.ids) != 1:
+                    falla = "fill it before splitting or bonding the body"
+                elif (r := sin_caras(v, sorted(caras))) is None:
+                    falla = "it cannot be filled on its own, because of the shape around it"
+                else:
+                    gmsh.model.occ.remove([(3, r)], recursive=True)
+                    gmsh.model.occ.synchronize()
+                texto = f"{c.name}: hole, diameter {2 * radio:.4g}"
+                salida.append(Finding("hole", (c,), self.caras(caras, (c,)), radio, texto, problem=falla))
         return salida
 
-    def _cilindro(self, v, f):
-        """(punto del eje, dirección, radio, ángulo que abarca) si la cara es el interior de un agujero."""
+    @staticmethod
+    def _cilindro(v, f):
+        """(punto del eje, dirección, radio, puntos en sus dos lados y en medio) si la cara es el interior de un agujero."""
         g = gmsh.model
         (u0, t0), (u1, t1) = g.getParametrizationBounds(2, f)
         uv = [[u0 + x * (u1 - u0), (t0 + t1) / 2] for x in (0.3, 0.6)]
@@ -224,10 +295,41 @@ class Revision:
         if g.isInside(3, v, list(p[0] + 1e-3 * r * dentro)):
             return None  # hay material hacia el eje: es una saliente o un redondeo hacia afuera
         eje = np.array(g.getDerivative(2, f, uv[0])[3:])
-        return p[0] + r * dentro, eje / np.linalg.norm(eje), r, abs(u1 - u0)
+        medio = np.array(g.getValue(2, f, [(u0 + u1) / 2, (t0 + t1) / 2]))
+        return p[0] + r * dentro, eje / np.linalg.norm(eje), r, (medio, abs(u1 - u0))
+
+    @staticmethod
+    def _da_la_vuelta(c, tramos):
+        """Si los tramos (punto medio, ángulo) cubren el círculo completo alrededor del eje de `c`."""
+        x = tramos[0][0] - c[0]
+        x = x - (x @ c[1]) * c[1]
+        x /= np.linalg.norm(x)
+        y = np.cross(c[1], x)
+        medios = [(math.atan2((p - c[0]) @ y, (p - c[0]) @ x), a / 2 + 1e-6) for p, a in tramos]
+        return all(
+            any(abs((t - m + math.pi) % (2 * math.pi) - math.pi) <= a for m, a in medios)
+            for t in np.linspace(-math.pi, math.pi, 721)
+        )
+
+    def _sigue_el_eje(self, v, f, c):
+        """Si es una cara cónica o redondeada alrededor del eje, con el hueco hacia adentro."""
+        g = gmsh.model
+        if g.getType(2, f) == "Plane":
+            return False
+        (u0, t0), (u1, t1) = g.getParametrizationBounds(2, f)
+        for x, y in ((0.2, 0.3), (0.5, 0.6), (0.8, 0.5)):
+            uv = [u0 + x * (u1 - u0), t0 + y * (t1 - t0)]
+            p, n = np.array(g.getValue(2, f, uv)), np.array(g.getNormal(f, uv))
+            radial = p - c[0] - ((p - c[0]) @ c[1]) * c[1]
+            r = np.linalg.norm(radial)
+            if r <= self.tol or abs(np.cross(radial / r, n) @ c[1]) > 1e-4:
+                return False
+            if g.isInside(3, v, list(p - 1e-3 * radial)):
+                return False
+        return True
 
     def _agujeros_de(self, v):
-        """[(caras, radio mayor)] de los agujeros redondos de un volumen, con su fondo y sus escalones."""
+        """[(caras, radio mayor)] de los agujeros redondos de un volumen, con su fondo, escalones y avellanados."""
         caras = caras_de(v)
         aristas = {f: {int(t) for t in gmsh.model.getAdjacencies(2, f)[1]} for f in caras}
         veces = {}
@@ -239,10 +341,10 @@ class Revision:
         for f in caras:
             if gmsh.model.getType(2, f) == "Cylinder" and (c := self._cilindro(v, f)):
                 partes.append(({f}, c))
-        grupos = []
+        grupos = []  # (caras, radio, eje)
         while partes:
             juntas, c = partes.pop()
-            angulo, crece = c[3], True
+            tramos, crece = [c[3]], True
             while crece:
                 crece = False
                 for x in list(partes):
@@ -250,12 +352,12 @@ class Revision:
                     fuera = np.linalg.norm(np.cross(k[0] - c[0], c[1]))
                     mismo = abs(k[2] / c[2] - 1) < 1e-4 and fuera < 1e-4 * c[2] and abs(k[1] @ c[1]) > 1 - 1e-6
                     if mismo and any(aristas[i] & aristas[j] for i in juntas for j in fs):
-                        juntas, angulo, crece = juntas | fs, angulo + k[3], True
-                        partes.remove(x)
-            if angulo > 2 * math.pi * (1 - 1e-6):
-                grupos.append((juntas, c[2]))
-        # El fondo y los escalones son las caras cuyas aristas son todas de los agujeros (o solo suyas).
-        usadas = {f for g, _ in grupos for f in g}
+                        juntas, crece = juntas | fs, True
+                        tramos.append(k[3])
+                        partes = [y for y in partes if y is not x]
+            if self._da_la_vuelta(c, tramos):
+                grupos.append((juntas, c[2], c))
+        usadas = {f for g, *_ in grupos for f in g}
         cambia = True
         while cambia:
             cambia = False
@@ -264,9 +366,12 @@ class Revision:
                 if f in usadas or not suyas:
                     continue
                 tocan = [g for g in grupos if any(suyas & aristas[i] for i in g[0])]
-                if tocan and suyas <= {e for g, _ in tocan for i in g for e in aristas[i]}:
-                    grupos = [g for g in grupos if g not in tocan]
-                    grupos.append(({f}.union(*(g for g, _ in tocan)), max(r for _, r in tocan)))
+                # El fondo y los escalones son las caras cuyas aristas son todas de los agujeros (o solo suyas).
+                if tocan and (
+                    suyas <= {e for g in tocan for i in g[0] for e in aristas[i]} or self._sigue_el_eje(v, f, tocan[0][2])
+                ):
+                    grupos = [g for g in grupos if not any(g is t for t in tocan)]
+                    grupos.append(({f}.union(*(g[0] for g in tocan)), max(g[1] for g in tocan), tocan[0][2]))
                     usadas.add(f)
                     cambia = True
-        return grupos
+        return [(g, r) for g, r, _ in grupos]

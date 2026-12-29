@@ -85,8 +85,8 @@ The **Prepare** group looks for what usually has to be fixed before meshing. Eve
 | Bond contacts | Bodies that touch and are not bonded | Bonds them; each one keeps its material |
 | Imprint contacts | The same contacts | Marks the outline of each body on the other, without bonding them |
 | Interference | Bodies that occupy the same space | The larger one loses the common volume; of two identical ones, one is deleted |
-| Clearance | Bodies closer than a maximum gap | The smaller one moves until it touches the other |
-| Fill holes | Round holes: through, blind or stepped | Closes them |
+| Clearance | Bodies closer than a maximum gap | The largest stays in place and the others move until a face rests on it; bonded bodies move together |
+| Fill holes | Round holes: through, blind, stepped or countersunk | Closes them. The list says which ones cannot be filled |
 | Show bonded bodies | Bodies already bonded | Nothing: it only shows them |
 
 **Remove faces** is for other details, such as a boss or a slot: select all their faces yourself. It cannot remove fillets. Fill holes and remove faces before splitting or bonding the body.

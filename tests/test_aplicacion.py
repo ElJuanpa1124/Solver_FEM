@@ -931,8 +931,8 @@ def test_la_revision_termina_si_cambia_otra_cosa(ventana, salir):
 @pytest.mark.parametrize(
     "titulo, campos, espera",
     [
-        ("Clearance", {"Maximum gap": "0.5"}, ["m.close_gap(left, lid)", "m.close_gap(right, lid)"]),
-        ("Fill holes", {}, ["m.remove_faces(base, "]),
+        ("Clearance", {"Maximum gap": "0.5"}, ["m.close_gap(left, lid)", "m.close_gap(lid, right)"]),
+        ("Fill holes", {}, ["m.remove_faces(base, ", "m.remove_faces(base, "]),
         ("Imprint contacts", {}, ["m.imprint(base, left)", "m.imprint(base, right)"]),
     ],
 )
@@ -953,7 +953,7 @@ def test_interferencia_desde_la_ventana(ventana):
     v = ventana
     codigo = ENSAMBLE + "pin = m.box((35, 20, 5), (5, 5, 10))\nm.box((60, 10, 10), (15, 40, 30))\n"
     buscar(v, "Interference", codigo)
-    textos = [h["texto"] for h in v.revision[1]]
+    textos = [h["texto"] for h in v.revision[1]["hallazgos"]]
     assert any("base and pin: overlapping volume 125" in t for t in textos), textos
     assert any("right and m.bodies[" in t for t in textos), textos
     v.panel_revision.todos.click()
@@ -968,7 +968,7 @@ def test_ver_las_uniones_no_ofrece_cambios(ventana):
     v = ventana
     buscar(v, "Show bonded bodies", ENSAMBLE + "m.bond(base, left)\n")
     assert v.panel_revision.boton.isHidden() and v.panel_revision.cerrar.text() == "Close"
-    assert [h["cuerpos"] for h in v.revision[1]] == [["base", "left"]]
+    assert [h["cuerpos"] for h in v.revision[1]["hallazgos"]] == [["base", "left"]]
 
 
 def test_un_valor_malo_en_la_busqueda_se_explica(ventana):
@@ -977,14 +977,61 @@ def test_un_valor_malo_en_la_busqueda_se_explica(ventana):
     assert v.revision is None and "max_gap must be greater than zero" in v.comandos.error.text()
 
 
-def test_unir_un_grupo_avisa_del_contacto_que_falta():
+def _dato(parejas, uniones=(), encimados=(), volumenes=None, clase="contact"):
+    v = volumenes or {}
+    h = [{"cuerpos": list(p), "clase": clase, "volumenes": [v.get(c, 1) for c in p]} for p in parejas]
+    return {"hallazgos": h, "uniones": [list(p) for p in uniones], "encimados": [list(p) for p in encimados]}
+
+
+def test_unir_un_grupo_avisa_de_lo_que_no_puede():
     from myonx.aplicacion.revisor import ordenes
 
-    h = [{"cuerpos": c, "clase": "contact"} for c in (["a", "b"], ["b", "c"], ["a", "c"], ["d", "e"])]
-    assert ordenes("bond", h, {0, 1, 2, 3}, "m") == ["m.bond(a, b, c)", "m.bond(d, e)"]
-    assert ordenes("bond", h, {0}, "m") == ["m.bond(a, b)"]
+    d = _dato(["ab", "bc", "ac", "de"])
+    assert ordenes("bond", d, {0, 1, 2, 3}, "m") == ["m.bond(a, b, c)", "m.bond(d, e)"]
+    assert ordenes("bond", d, {0}, "m") == ["m.bond(a, b)"]
     with pytest.raises(ModelError, match="a and c also touch"):
-        ordenes("bond", h, {0, 1}, "m")
+        ordenes("bond", d, {0, 1}, "m")
+    with pytest.raises(ModelError, match="b and c also touch"):
+        ordenes("bond", _dato(["ac", "bc"], uniones=["ab"]), {0}, "m")
+    assert ordenes("bond", _dato(["ac", "bc"], uniones=["ab"]), {0, 1}, "m") == ["m.bond(a, c, b)"]
+    with pytest.raises(ModelError, match="c and d overlap"):
+        ordenes("bond", _dato(["ac", "ad"], encimados=["cd"]), {0, 1}, "m")
+
+
+def test_cerrar_holguras_en_cadena_mueve_cada_cuerpo_una_vez():
+    from myonx.aplicacion.revisor import ordenes
+
+    d = _dato(["as", "sb", "ab"], volumenes={"a": 125, "s": 25, "b": 125}, clase="gap")
+    assert ordenes("close", d, {0, 1}, "m") == ["m.close_gap(a, s)", "m.close_gap(s, b)"]
+    with pytest.raises(ModelError, match="move twice"):
+        ordenes("close", d, {0, 1, 2}, "m")
+    d = _dato(["ab"], uniones=["bc"], volumenes={"a": 2, "b": 1}, clase="gap")
+    assert ordenes("close", d, {0}, "m") == ["m.close_gap(a, b)"]
+
+
+def test_confirmar_casos_con_uniones_previas(ventana):
+    v = ventana
+    codigo = (
+        "from myonx import SolidModel\nm = SolidModel()\na = m.box((0, 0, 0), (1, 1, 1))\nb = m.box((1, 0, 0), (1, 1, 1))\n"
+        "m.bond(a, b)\nc = m.box((0, 1, 0), (2, 1, 1))\n"
+    )
+    buscar(v, "Bond contacts", codigo)
+    v.panel_revision.poner({0})
+    v.panel_revision.boton.click()
+    assert "also touch each other" in v.panel_revision.error.text() and v.editor.codigo() == codigo and v.revision
+    v.panel_revision.todos.click()
+    v.panel_revision.boton.click(), esperar(v)
+    assert v.escena["error"] is None, v.escena["error"]
+    buscar(v, "Imprint contacts", codigo.replace("m.bond(a, b)\n", "").replace("(2, 1, 1)", "(1, 1, 1)"))
+    assert v.revision is None and "nothing found" in v.estado.text()  # ya coinciden
+
+
+def test_un_agujero_que_no_se_puede_llenar_no_se_elige(ventana):
+    v = ventana
+    buscar(v, "Fill holes", ENSAMBLE + "m.bond(base, left)\n")
+    assert "before splitting or bonding" in v.panel_revision.lista.item(0).text()
+    v.panel_revision.todos.click()
+    assert v.panel_revision.elegidos() == set() and not v.panel_revision.boton.isEnabled()
 
 
 def test_la_guia_cabe_y_se_cierra_con_la_ventana(ventana):

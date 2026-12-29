@@ -172,7 +172,7 @@ SOLIDO = [
     Comando("Prepare", "Clearance", "find_gaps",
             (C("Maximum gap", clave="max_gap", opcional=True, ayuda="Larger gaps are ignored. Empty: 1% of the model size."),),
             accion="close", confirma="Close gap",
-            nota="Finds bodies that almost touch. The smaller one moves until it touches the other."),
+            nota="Finds bodies that almost touch. The largest stays in place and the others move until a face rests on it."),
     Comando("Prepare", "Fill holes", "find_holes",
             (C("Maximum radius", clave="max_radius", opcional=True, ayuda="Larger holes are ignored. Empty: all of them."),),
             accion="fill", confirma="Fill",

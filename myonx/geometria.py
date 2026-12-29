@@ -19,7 +19,7 @@ from .informe import con_advertencias, informar
 from .mallador import ALGORITMO_2D, ALGORITMO_3D, Ajustes, Mallador, avances, ensamblar
 from .piezas import Piezas, Topologia
 from .propiedades import MaterialSolido, Pelicula, Serie
-from .revision import Revision, caras_de, distancia
+from .revision import CERO, Revision, caras_de, distancia, sin_caras
 from .salida import leer_termico
 
 EJES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
@@ -551,43 +551,59 @@ class SolidModel:
         return Revision(self).uniones(bodies)
 
     def close_gap(self, fixed, moving):
-        """Moves `moving` along the shortest distance until it touches `fixed`. If they already touch, nothing moves."""
+        """Moves `moving` along the shortest distance until one of its faces rests on `fixed`.
+
+        The bodies bonded to `moving` go with it. If they already touch, nothing moves.
+        """
         a, b = self._lista([fixed])[0], self._lista([moving])[0]
-        if a.ids & b.ids:
-            raise ModelError("close_gap needs two different bodies")
         self._activar()
-        r = Revision(self)
+        grupo, crece = set(b.ids), True
+        while crece:
+            crece = [p for p in self._pares() if len(p & grupo) == 1]
+            grupo |= set().union(*crece)
+        if a.ids & grupo:
+            raise ModelError(f"{a.name} and {b.name} are bonded or the same body")
         d, vector = min((distancia((3, i), (3, j)) for i in b.ids for j in a.ids), key=lambda x: x[0])
-        if d <= r.tol:
+        if d <= CERO:
             return b
-        antes = {frozenset(x.bodies) for x in r.interferencias(())}
-        self.move(b, vector=vector)
-        nuevas = [x for x in Revision(self).interferencias(()) if frozenset(x.bodies) not in antes]
-        if nuevas:
-            self.move(b, vector=-vector)
-            otro = next((c.name for c in nuevas[0].bodies if c is not b), b.name)
-            raise ModelError(f"closing the gap would make {b.name} overlap {otro}")
+        antes = {frozenset(x.bodies) for x in Revision(self).interferencias(())}
+
+        def mover(v):
+            gmsh.model.occ.translate([(3, i) for i in sorted(grupo)], *v)
+            gmsh.model.occ.synchronize()
+            self._olvidar_mallas()
+
+        mover(vector)
+        r = Revision(self)
+        nuevas = [x for x in r.interferencias(()) if frozenset(x.bodies) not in antes]
+        if nuevas or not r.contactos((a, b)):
+            mover(-vector)
+            if nuevas:
+                raise ModelError(f"closing the gap would make {nuevas[0].bodies[0].name} and {nuevas[0].bodies[1].name} overlap")
+            raise ModelError(
+                f"{b.name} would touch {a.name} only at a line or a point, not on a face. Change its dimensions instead"
+            )
         return b
 
     def imprint(self, body, other):
         """Marks on each body the outline of the other where they touch, without bonding them.
 
         The marked region becomes a face of its own, where you can apply loads or refine the mesh.
+        If both already have the same outline, nothing changes.
         """
         (a,), (b,) = self._lista([body]), self._lista([other])
         self._activar()
         contactos = [x for x in Revision(self).contactos((a, b)) if set(x.bodies) != {a} and set(x.bodies) != {b}]
         if not contactos:
             raise ModelError(f"{a.name} and {b.name} do not touch, or they are already bonded")
+        if all(x.matched for x in contactos):
+            return a
         tocan, o = set().union(*(x.faces.ids for x in contactos)), gmsh.model.occ
         # Copias de las caras de contacto de cada uno, tomadas antes de cambiar al otro.
         moldes = [o.copy([(2, f) for f in sorted(tocan & self._caras_de(c))]) for c in (a, b)]
-        antes = [len(self._caras_de(c)) for c in (a, b)]
         for c, molde, falta in ((a, moldes[1], moldes[0]), (b, moldes[0], [])):
             o.remove([x for x in self._cortar(c, molde) if x not in falta], recursive=True)
             o.synchronize()
-        if [len(self._caras_de(c)) for c in (a, b)] == antes:
-            raise ModelError(f"{a.name} and {b.name} already have the same outline where they touch")
         return a
 
     @staticmethod
@@ -604,35 +620,16 @@ class SolidModel:
         ids = sorted(self._ids(faces, 2) & self._caras_de(c))
         if not ids:
             raise ModelError("the faces do not belong to the body")
-        o = gmsh.model.occ
-        falla = "the faces around them cannot close the body. Select all the faces of the detail, with its bottom"
-        # Se prueba en una copia: si no se puede, el cuerpo sigue igual.
         (viejo,) = c.ids
-        pedidas = [(o.getMass(2, i), np.array(o.getCenterOfMass(2, i))) for i in ids]
-        try:
-            r = o.defeature([viejo], ids, removeVolume=False)
-        except Exception:
-            raise ModelError(f"these faces could not be removed: {falla}") from None
-        o.synchronize()
-        nuevos = [t for d, t in r if d == 3 and t != viejo]
-        tol = 1e-6 * self._talla_de(viejo)
-        quedan = [(o.getMass(2, f), np.array(o.getCenterOfMass(2, f))) for v in nuevos for f in caras_de(v)]
-        sigue = any(
-            abs(a - s) <= tol * math.sqrt(s) and np.linalg.norm(p - q) <= tol
-            for a, p in quedan for s, q in pedidas
-        )  # fmt: skip
-        if len(nuevos) != 1 or sigue:
-            o.remove([(3, t) for t in nuevos], recursive=True)
-            o.synchronize()
-            raise ModelError(f"these faces could not be removed: {falla}")
-        o.remove([(3, viejo)], recursive=True)
-        self._reemplazar({viejo: nuevos})
+        nuevo = sin_caras(viejo, ids)
+        if nuevo is None:
+            raise ModelError(
+                "these faces could not be removed: the faces around them cannot close the body. Select all the faces of the "
+                "detail, with its bottom"
+            )
+        gmsh.model.occ.remove([(3, viejo)], recursive=True)
+        self._reemplazar({viejo: [nuevo]})
         return c
-
-    @staticmethod
-    def _talla_de(v):
-        c = np.array(gmsh.model.occ.getBoundingBox(3, v))
-        return float(np.linalg.norm(c[3:] - c[:3]))
 
     def fillet(self, body, edges, radius):
         """Rounds the selected edges."""

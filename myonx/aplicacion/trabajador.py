@@ -139,11 +139,11 @@ def _revisar(orden, espacio, modelos, escenas, lugar, nombres):
         texto = str(e) if isinstance(e, ModelError) else "".join(traceback.format_exception_only(e)).strip()
         print(f"✗ {texto}", file=sys.stderr, flush=True)
         return {"error": texto, "hallazgos": [], "modelo": 0}
-    r, k = [], 0
+    r, k, nombre = [], 0, lambda c: nombres.get(id(c)) or f"{escenas[k]['variable']}.bodies[{c.model.bodies.index(c)}]"
     for h in hallazgos:
         m = h.bodies[0].model
         k = lugar[id(m)]
-        escritos = [nombres.get(id(c)) or f"{escenas[k]['variable']}.bodies[{m.bodies.index(c)}]" for c in h.bodies]
+        escritos = [nombre(c) for c in h.bodies]
         texto = h.text
         for c, e in zip(h.bodies, escritos):
             texto = texto.replace(c.name, f"\0{escritos.index(e)}", 1)
@@ -151,11 +151,18 @@ def _revisar(orden, espacio, modelos, escenas, lugar, nombres):
             texto = texto.replace(f"\0{i}", e)
         ids = sorted(h.faces.ids)
         r.append({
-            "clase": h.kind, "texto": texto, "cuerpos": escritos, "volumenes": [c.volume for c in h.bodies],
+            "clase": h.kind, "valor": h.value, "texto": texto, "cuerpos": escritos, "volumenes": [c.volume for c in h.bodies],
             "ids": sorted((h.shown or h.faces).ids),
+            "igual": h.matched, "problema": h.problem,
             "caras": [escenas[k]["expresiones"].get((2, i)) for i in ids],
         })  # fmt: skip
-    return {"error": None, "hallazgos": r, "modelo": k}
+    dato = {"error": None, "hallazgos": r, "modelo": k, "uniones": [], "encimados": []}
+    if r and r[0]["clase"] in ("contact", "gap"):
+        # Lo que ya está unido se mueve y se une en grupo; lo que se encima no se puede unir.
+        dato["uniones"] = [[nombre(c) for c in h.bodies] for h in m.find_connections()]
+        if r[0]["clase"] == "contact":
+            dato["encimados"] = [[nombre(c) for c in h.bodies] for h in m.find_interference()]
+    return dato
 
 
 def _correr(codigo, archivo, modo, apartado, guardados, de_verdad):

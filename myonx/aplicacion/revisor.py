@@ -8,64 +8,88 @@ from PySide6.QtWidgets import QAbstractItemView, QHBoxLayout, QLabel, QListWidge
 from ..errores import ModelError
 
 
-def ordenes(accion, hallazgos, elegidos, modelo):
+def ordenes(accion, dato, elegidos, modelo):
     """Las líneas del script que aplican `accion` a los hallazgos elegidos (sus posiciones en la lista)."""
-    return {"bond": _unir, "imprint": _imprimir, "subtract": _restar, "close": _cerrar, "fill": _rellenar}[accion](
-        hallazgos, sorted(elegidos), modelo
-    )
+    hacer = {"bond": _unir, "imprint": _imprimir, "subtract": _restar, "close": _cerrar, "fill": _rellenar}[accion]
+    return hacer(dato, [(k, dato["hallazgos"][k]) for k in sorted(elegidos)], modelo)
 
 
-def _unir(hallazgos, elegidos, m):
+def _grupos(parejas):
+    """Junta las parejas que tienen algún cuerpo en común."""
     grupos = []
-    for k in elegidos:
-        cuerpos = list(hallazgos[k]["cuerpos"])
-        tocan = [g for g in grupos if set(g) & set(cuerpos)]
-        grupos = [g for g in grupos if g not in tocan] + [list(dict.fromkeys(sum(tocan, []) + cuerpos))]
-    for k, h in enumerate(hallazgos):
-        if k not in elegidos and any(set(h["cuerpos"]) <= set(g) for g in grupos):
-            raise ModelError(
-                f"{' and '.join(h['cuerpos'])} also touch each other, and bonding the others would join them too. "
-                "Select that contact as well, or leave out another one of the group"
-            )
-    return [f"{m}.bond({', '.join(g)})" for g in grupos]
+    for p in parejas:
+        tocan = [g for g in grupos if set(g) & set(p)]
+        grupos = [g for g in grupos if g not in tocan] + [list(dict.fromkeys([*sum(tocan, []), *p]))]
+    return grupos
 
 
-def _imprimir(hallazgos, elegidos, m):
-    return [f"{m}.imprint({', '.join(hallazgos[k]['cuerpos'])})" for k in elegidos]
+def _unir(dato, elegidos, m):
+    marcados = {k for k, _ in elegidos}
+    pedidos = list(dict.fromkeys(c for _, h in elegidos for c in h["cuerpos"]))
+    lineas = []
+    # Lo ya unido cuenta: al unir una pieza se vuelve a armar todo su grupo.
+    for g in _grupos([h["cuerpos"] for _, h in elegidos] + dato["uniones"]):
+        propios = [c for c in pedidos if c in g]
+        if not propios:
+            continue
+        for a, b in dato["encimados"]:
+            if {a, b} <= set(g):
+                raise ModelError(f"{a} and {b} overlap, so they cannot be in the same bonded group. Use Interference first")
+        for k, h in enumerate(dato["hallazgos"]):
+            if k not in marcados and set(h["cuerpos"]) <= set(g):
+                raise ModelError(
+                    f"{' and '.join(h['cuerpos'])} also touch each other, and this would join them too. "
+                    "Select that contact as well, or leave out another one of the group"
+                )
+        lineas.append(f"{m}.bond({', '.join(propios)})")
+    return lineas
 
 
-def _restar(hallazgos, elegidos, m):
+def _imprimir(dato, elegidos, m):
+    return [f"{m}.imprint({', '.join(h['cuerpos'])})" for _, h in elegidos]
+
+
+def _restar(dato, elegidos, m):
     """El cuerpo mayor pierde lo que ocupa el menor. De dos iguales, sobra el segundo."""
-    borrados = list(dict.fromkeys(hallazgos[k]["cuerpos"][1] for k in elegidos if hallazgos[k]["clase"] == "duplicate"))
+    borrados = list(dict.fromkeys(h["cuerpos"][1] for _, h in elegidos if h["clase"] == "duplicate"))
     lineas = [f"{m}.delete({', '.join(borrados)})"] if borrados else []
-    for k in elegidos:
-        h = hallazgos[k]
+    for _, h in elegidos:
         if h["clase"] != "duplicate" and not set(h["cuerpos"]) & set(borrados):
-            menor, mayor = _por_volumen(h)
+            (_, _, menor), (_, _, mayor) = sorted((v, -k, c) for k, (v, c) in enumerate(zip(h["volumenes"], h["cuerpos"])))
             lineas.append(f"{m}.subtract({mayor}, {menor}, keep=True)")
     return lineas
 
 
-def _cerrar(hallazgos, elegidos, m):
-    lineas = []
-    for k in elegidos:
-        menor, mayor = _por_volumen(hallazgos[k])
-        lineas.append(f"{m}.close_gap({mayor}, {menor})")
+def _cerrar(dato, elegidos, m):
+    """El grupo unido más grande se queda fijo y los demás se le acercan, del más próximo al más lejano."""
+    volumen = {c: v for h in dato["hallazgos"] for c, v in zip(h["cuerpos"], h["volumenes"])}
+    rigidos = _grupos([[c] for c in volumen] + dato["uniones"])
+    de = {c: k for k, g in enumerate(rigidos) for c in g}
+    peso = [sum(volumen.get(c, 0) for c in g) for g in rigidos]
+    faltan = [h["cuerpos"] for _, h in elegidos]
+    lineas, colocados = [], set()
+    while faltan:
+        unidos = [(a, b) if de[a] in colocados else (b, a) for a, b in faltan if {de[a], de[b]} & colocados]
+        if not unidos:
+            colocados.add(max((de[c] for p in faltan for c in p), key=lambda k: (peso[k], -k)))
+            continue
+        fijo, movil = unidos[0]
+        if de[movil] in colocados:
+            raise ModelError(
+                f"the gap between {fijo} and {movil} cannot be closed together with the others: one of them would have to "
+                "move twice. Leave one gap of that group out"
+            )
+        lineas.append(f"{m}.close_gap({fijo}, {movil})")
+        colocados.add(de[movil])
+        faltan = [p for p in faltan if set(p) != {fijo, movil}]
     return lineas
 
 
-def _rellenar(hallazgos, elegidos, m):
-    de = {}
-    for k in elegidos:
-        h = hallazgos[k]
-        if None in h["caras"]:
-            raise ModelError(f"no filter distinguishes the faces of {h['texto']}; select them in the script")
-        de.setdefault(h["cuerpos"][0], []).extend(h["caras"])
-    return [f"{m}.remove_faces({c}, {' + '.join(caras)})" for c, caras in de.items()]
-
-
-def _por_volumen(h):
-    return [c for _, _, c in sorted((v, -k, c) for k, (v, c) in enumerate(zip(h["volumenes"], h["cuerpos"])))]
+def _rellenar(dato, elegidos, m):
+    """Primero los agujeros chicos: cerrarlos puede ser necesario para cerrar uno grande que cruzan."""
+    return [
+        f"{m}.remove_faces({h['cuerpos'][0]}, {' + '.join(h['caras'])})" for _, h in sorted(elegidos, key=lambda x: x[1]["valor"])
+    ]
 
 
 class PanelRevision(QWidget):
@@ -124,9 +148,10 @@ class PanelRevision(QWidget):
         self.lista.blockSignals(True)
         self.lista.clear()
         for h in hallazgos:
-            i = QListWidgetItem(h["texto"])
-            i.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
-            i.setCheckState(Qt.Unchecked)
+            i = QListWidgetItem(h["texto"] + (f" ({h['problema']})" if h["problema"] else ""))
+            i.setFlags(Qt.NoItemFlags if h["problema"] else Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+            if not h["problema"]:
+                i.setCheckState(Qt.Unchecked)
             self.lista.addItem(i)
         self.lista.blockSignals(False)
         self.boton.setVisible(bool(confirma))
@@ -140,7 +165,8 @@ class PanelRevision(QWidget):
         ks = set(ks)
         self.lista.blockSignals(True)
         for k in range(self.lista.count()):
-            self.lista.item(k).setCheckState(Qt.Checked if k in ks else Qt.Unchecked)
+            if self.lista.item(k).flags() & Qt.ItemIsUserCheckable:
+                self.lista.item(k).setCheckState(Qt.Checked if k in ks else Qt.Unchecked)
         self.lista.blockSignals(False)
         self._marco()
 
