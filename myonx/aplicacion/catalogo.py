@@ -33,6 +33,8 @@ class Comando:
     lugar: str = "model"
     nota: str = ""
     zonas: tuple = field(default=("faces",))
+    accion: str = ""  # de una búsqueda: qué se hace con lo encontrado (ver revisor.py), o "ver"
+    confirma: str = ""  # texto del botón que confirma esa operación
 
     @property
     def apartados(self):
@@ -45,6 +47,7 @@ class Comando:
 GRUPOS = {
     "Create": ("geometria",),
     "Modify": ("geometria",),
+    "Prepare": ("geometria",),
     "Materials": ("geometria",),
     "Mesh": ("thermal", "structural"),
     "Mesh method": ("thermal", "structural"),
@@ -54,6 +57,7 @@ GRUPOS = {
 AYUDA_GRUPOS = {
     "Create": "Create primitives, extrusions and revolutions, or import CAD geometry.",
     "Modify": "Boolean operations, splits, bonded contacts, fillets and rigid transformations.",
+    "Prepare": "Find contacts, overlaps, gaps and small details, choose which ones to fix and confirm.",
     "Materials": "Define materials once, for the thermal and the structural analysis, and assign them to bodies.",
     "Mesh": "Element size, order and local refinement of the mesh of this analysis.",
     "Mesh method": "Choose how each body is meshed: mapped, swept, tetrahedral or automatic.",
@@ -157,6 +161,26 @@ SOLIDO = [
     Comando("Modify", "Copy", "copy", (C("Body", "body"), C("Vector", "vector", "1, 0, 0")), "duplicate",
             nota="Creates a translated copy with the same material."),
     Comando("Modify", "Delete", "delete", (C("Bodies", "bodies"),), nota="Removes the bodies from the model."),
+    Comando("Prepare", "Bond contacts", "find_contacts", accion="bond", confirma="Bond",
+            nota="Finds the bodies that touch and are not bonded. The ones you confirm share the nodes of their common faces."),
+    Comando("Prepare", "Imprint contacts", "find_contacts", accion="imprint", confirma="Imprint",
+            nota="Finds the bodies that touch and marks on each one the outline of the other, without bonding them. The "
+            "marked region is a separate face, where you can apply loads or refine the mesh."),
+    Comando("Prepare", "Interference", "find_interference", accion="subtract", confirma="Remove overlap",
+            nota="Finds bodies that occupy the same space. The larger body loses the common volume; of two identical bodies, "
+            "one is deleted."),
+    Comando("Prepare", "Clearance", "find_gaps",
+            (C("Maximum gap", clave="max_gap", opcional=True, ayuda="Larger gaps are ignored. Empty: 1% of the model size."),),
+            accion="close", confirma="Close gap",
+            nota="Finds bodies that almost touch. The largest stays in place and the others move until a face rests on it."),
+    Comando("Prepare", "Fill holes", "find_holes",
+            (C("Maximum radius", clave="max_radius", opcional=True, ayuda="Larger holes are ignored. Empty: all of them."),),
+            accion="fill", confirma="Fill",
+            nota="Finds round holes, through, blind or stepped, and closes the ones you confirm."),
+    Comando("Prepare", "Remove faces", "remove_faces", (C("Body", "body"), C("Faces", "faces")),
+            nota="Removes a detail, such as a boss or a slot, and closes the body. Select all its faces."),
+    Comando("Prepare", "Show bonded bodies", "find_connections", accion="ver",
+            nota="Shows which bodies are bonded and the faces they share. It does not change the model."),
     Comando(
         "Materials", "Define or edit a material", "material",
         (C("Name", "nombre_material", "steel", ayuda="Choose an existing material to edit it, or type a new name."),

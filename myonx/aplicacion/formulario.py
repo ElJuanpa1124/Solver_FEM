@@ -113,6 +113,7 @@ class Comandos(QWidget):
     """Lista de comandos y formulario del comando elegido."""
 
     agregar = Signal(str, str)  # línea del script y lugar
+    buscar = Signal(object, str)  # comando y la búsqueda como se escribe en el script
     pide_seleccion = Signal(str)  # cuerpos, caras, aristas, puntos o zona; vacío si no hace falta
 
     def __init__(self):
@@ -293,6 +294,8 @@ class Comandos(QWidget):
         self.boton.setVisible(bool(comando))
         grupo = comando.grupo if comando else ""
         texto, ayuda = BOTONES.get(grupo, ("Add to model", "Write this command in the script and update the view"))
+        if comando and comando.accion:
+            texto, ayuda = "Find", "Look for them and show them in the view. Nothing changes until you confirm"
         self.boton.setText(texto)
         self.boton.setToolTip(ayuda)
         if not pide and any(c.tipo in ("body", "bodies") for c in (comando.campos if comando else ())):
@@ -425,6 +428,9 @@ class Comandos(QWidget):
             self.avisar(str(e))
             return
         self.avisar("")
+        if k.accion:
+            self.buscar.emit(k, orden)
+            return
         self.agregar.emit(orden, k.lugar)
         if k.lugar == "material" and self.comando is k:
             nombre = self.entradas[0].currentText().strip()

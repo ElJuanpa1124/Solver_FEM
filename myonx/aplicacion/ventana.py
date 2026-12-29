@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSplashScreen,
+    QStackedWidget,
     QStyle,
     QTabBar,
     QTableWidget,
@@ -63,6 +64,7 @@ from ..salida import carpeta_de
 from . import catalogo, guion
 from .editor import Editor
 from .formulario import Comandos
+from .revisor import PanelRevision, ordenes
 from .vista import DIMENSION, NOMBRES, NOMBRES_BARRAS, Vista, sin_malla
 
 TITULO = "Myon-X"
@@ -167,6 +169,11 @@ class Ventana(QMainWindow):
         self.editor = Editor()
         self.vista = Vista(self)
         self.comandos = Comandos()
+        self.panel_revision = PanelRevision()
+        self.pila = QStackedWidget()  # los comandos o, durante una revisión, lo que encontró
+        self.pila.addWidget(self.comandos)
+        self.pila.addWidget(self.panel_revision)
+        self.revision = None  # (comando, lo encontrado) mientras se elige qué corregir
         self.mensajes = QPlainTextEdit(readOnly=True, maximumBlockCount=20000)
         self.mensajes.setFont(self.editor.font())
         self._armar_parametros()
@@ -176,6 +183,11 @@ class Ventana(QMainWindow):
         self._armar_acciones()
 
         self.comandos.agregar.connect(self._agregar)
+        self.comandos.buscar.connect(self._buscar)
+        self.panel_revision.cambio.connect(self._pintar_revision)
+        self.panel_revision.confirmar.connect(self._confirmar_revision)
+        self.panel_revision.cancelar.connect(self.terminar_revision)
+        self.vista.toco_hallazgo.connect(self.panel_revision.alternar)
         self.comandos.carpeta, self.comandos.relativa = self._carpeta, self._relativa
         self.comandos.pide_seleccion.connect(self._pide_seleccion)
         self.vista.elegido.connect(self._selecciono)
@@ -303,7 +315,7 @@ class Ventana(QMainWindow):
         self.setCorner(Qt.BottomLeftCorner, Qt.LeftDockWidgetArea)
         self.setCorner(Qt.BottomRightCorner, Qt.RightDockWidgetArea)
         lado = self.lado = QTabWidget()
-        lado.addTab(self.comandos, "Commands")
+        lado.addTab(self.pila, "Commands")
         lado.addTab(self.panel_modelo, "Model")
         lado.addTab(self.tabla, "Parameters")
         for i, ayuda in enumerate((
@@ -576,6 +588,7 @@ class Ventana(QMainWindow):
 
     # ---- cambios al script -----------------------------------------------------------------
     def _cambio_texto(self):
+        self.terminar_revision()
         codigo = self.editor.codigo()
         p = guion.parametros(codigo)
         self._parametros = p
@@ -665,11 +678,15 @@ class Ventana(QMainWindow):
         self._poner_barras()
 
     # ---- ejecución --------------------------------------------------------------------------
-    def ejecutar(self, modo, apartado=""):
-        """Corre el script. Sin apartado, llega hasta el final; con él, calcula solo ese análisis."""
+    def ejecutar(self, modo, apartado="", buscar=None):
+        """Corre el script. Sin apartado, llega hasta el final; con él, calcula solo ese análisis.
+
+        buscar: (comando, texto) de una búsqueda en la geometría que se hace al terminar.
+        """
+        self.terminar_revision()
         if self._proceso is not None:
             # Termina el cálculo anterior y empieza este al recibir su aviso.
-            self._pendiente = modo, apartado
+            self._pendiente = modo, apartado, buscar
             self._proceso.kill()
             return
         carpeta = Path(self._temporal.name)
@@ -696,7 +713,7 @@ class Ventana(QMainWindow):
         p.leer = leer
         p.finished.connect(lambda codigo, estado: self._termino(p, salida))
         p.errorOccurred.connect(lambda e: self._no_arranco(p, e))
-        self._proceso, self._modo, self._texto_corrida = p, (modo, apartado), ""
+        self._proceso, self._modo, self._texto_corrida, self._buscando = p, (modo, apartado), "", buscar
         self._reloj = QElapsedTimer()
         self._reloj.start()
         self.editor.marcar_error(None)
@@ -707,7 +724,10 @@ class Ventana(QMainWindow):
         resultados = str(carpeta_de(self.archivo.resolve())) if self.archivo else ""
         p.start(
             programa,
-            [*argumentos, "--trabajador", modo, str(copia), str(salida), str(original), apartado, str(guardados), resultados],
+            [
+                *argumentos, "--trabajador", modo, str(copia), str(salida), str(original), apartado, str(guardados),
+                resultados, buscar[1] if buscar else "",
+            ],
         )
         p.closeWriteChannel()  # un input() del script falla en lugar de esperar para siempre
 
@@ -796,6 +816,65 @@ class Ventana(QMainWindow):
         self._llenar_modelo()
         self._poner_comandos()
         self._llenar_que("geometria" if error else modo)
+        if escena.get("revision") and self._buscando:
+            self._abrir_revision(self._buscando[0], escena["revision"])
+
+    # ---- revisión de una búsqueda ------------------------------------------------------------
+    def _buscar(self, comando, orden):
+        self.vista.elegir([])
+        self._renglon(f"◆ {comando.titulo}: {orden}")
+        self.ejecutar("geometria", buscar=(comando, orden))
+
+    def _abrir_revision(self, comando, dato):
+        """Muestra lo encontrado sobre los cuerpos transparentes, para elegir y confirmar."""
+        if comando.accion == "imprint":
+            dato["hallazgos"] = [h for h in dato["hallazgos"] if not h["igual"]]
+        hallazgos = dato["hallazgos"]
+        for h in hallazgos:
+            if comando.accion == "fill" and None in h["caras"]:
+                h["problema"] = h["problema"] or "no filter distinguishes its faces; select them in the script"
+        if dato["error"]:
+            self.comandos.avisar(dato["error"])
+            self.estado.setText(dato["error"])
+            return
+        if not hallazgos:
+            self.estado.setText(f"{comando.titulo}: nothing found")
+            self._renglon(f"◆ {comando.titulo}: nothing found")
+            return
+        self._llenar_que("geometria", ["geometria", dato["modelo"], ""])
+        self.revision = comando, dato
+        self._mostrar(self._de_geometria, False)
+        self.lado.setCurrentWidget(self.pila)
+        self.pila.setCurrentWidget(self.panel_revision)
+        self.panel_revision.abrir(comando.titulo, hallazgos, comando.confirma)
+        for h in hallazgos:
+            self._renglon(f"◆ {h['texto']}")
+        self.estado.setText(f"{comando.titulo}: {len(hallazgos)} found. Select in the view or in the list")
+
+    def _pintar_revision(self):
+        if self.revision:
+            self.vista.revisar([[] if h["problema"] else h["ids"] for h in self.revision[1]["hallazgos"]], self.panel_revision.elegidos())
+
+    def _confirmar_revision(self):
+        comando, dato = self.revision
+        modelo = self._modelo()["variable"]
+        codigo = self.editor.codigo()
+        try:
+            for orden in ordenes(comando.accion, dato, self.panel_revision.elegidos(), modelo):
+                codigo, linea = guion.insertar(codigo, orden, "model", modelo, "geometria")
+        except ModelError as e:
+            self.panel_revision.avisar(str(e))
+            return
+        self.terminar_revision()
+        self.editor.poner(codigo, linea)
+        self.ejecutar("geometria")
+
+    def terminar_revision(self):
+        """Vuelve a los comandos y a la vista normal, sin cambiar el modelo."""
+        if self.revision:
+            self.revision = None
+            self.pila.setCurrentWidget(self.comandos)
+            self._ver()
 
     def _vaciar(self):
         """Olvida las mallas y resultados de cada análisis."""
@@ -855,6 +934,8 @@ class Ventana(QMainWindow):
             return
         cambia, self.apartado = self.apartado != apartado, apartado
         if cambia:
+            self.terminar_revision()
+        if cambia:
             self.comandos.poner_tipo(self.comandos.tipo, apartado)
             self._olvidar_seleccion()
             self._llenar_modelo()
@@ -878,7 +959,7 @@ class Ventana(QMainWindow):
     def pasar_temperaturas(self):
         """Abre la sección que interpola temperaturas, en la pestaña Estructural."""
         self.poner_apartado("structural")
-        self.lado.setCurrentWidget(self.comandos)
+        self.lado.setCurrentWidget(self.pila)
         actual = guion.temperatura_actual(self.editor.codigo(), self.comandos.modelo).get("source", "")
         propios = [k for k in catalogo.SOLIDO if k.grupo == catalogo.ACOPLAR]
         self.comandos.mostrar(propios[1 if actual[:1] in ("'", '"') else 0])
@@ -982,6 +1063,8 @@ class Ventana(QMainWindow):
 
     def _eligio_en_arbol(self):
         """Resalta en la vista lo elegido por su nombre."""
+        if self.revision:
+            return
         ids = []
         for i in self.arbol.selectedItems():
             ids += [tuple(x) for x in i.data(0, Qt.UserRole) or ()]
@@ -1016,6 +1099,10 @@ class Ventana(QMainWindow):
             w.setVisible(si)
 
     def _ver(self, *_):
+        if self.revision:
+            # Se eligió ver otra cosa.
+            self.revision = None
+            self.pila.setCurrentWidget(self.comandos)
         dato = self.que.currentData()
         clase, i, analisis = dato if dato else (None, None, "")
         if clase in ("geometria", "mesh") and i != self._cual:
@@ -1116,7 +1203,7 @@ class Ventana(QMainWindow):
         """Clic derecho en la vista: el cuerpo que hay ahí o, si está elegido, todos los elegidos."""
         elegidos = [i for d, i in self.vista.seleccion if d == 3]
         dato = self.que.currentData()
-        if not dato or dato[0] == "resultado" or self.comandos.tipo != "solido":
+        if not dato or dato[0] == "resultado" or self.comandos.tipo != "solido" or self.revision:
             return
         if dato[0] == "mesh" and k is not None:
             # La malla puede ser de antes de un cambio: se busca el mismo cuerpo en el modelo de ahora.
@@ -1172,7 +1259,7 @@ class Ventana(QMainWindow):
     def _editar_material(self, nombre):
         """Abre el formulario de materiales con las propiedades de uno."""
         self.poner_apartado("geometria")
-        self.lado.setCurrentWidget(self.comandos)
+        self.lado.setCurrentWidget(self.pila)
         self.comandos.mostrar(next(k for k in catalogo.SOLIDO if k.metodo == "material"))
         self.comandos.entradas[0].setCurrentText(nombre)
         self.comandos.cargar_material(nombre)
@@ -1183,7 +1270,7 @@ class Ventana(QMainWindow):
 
     def _abrir_comando(self, comando, ks):
         """Abre un formulario con esos cuerpos ya puestos."""
-        self.lado.setCurrentWidget(self.comandos)
+        self.lado.setCurrentWidget(self.pila)
         self.comandos.elegir(comando)
         self._elegir_ids([(3, k) for k in ks])
         if comando.metodo == "refine" and len(ks) == 1:

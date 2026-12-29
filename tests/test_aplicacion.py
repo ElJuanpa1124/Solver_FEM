@@ -579,7 +579,7 @@ def test_menu_en_el_arbol_y_formularios_con_el_solido(ventana):
     v.menu.close()
     assert "Remove mesh" not in m
     m["Element size..."].trigger()
-    assert v.comandos.entradas[0].text() == "a" and v.lado.currentWidget() is v.comandos
+    assert v.comandos.entradas[0].text() == "a" and v.lado.currentWidget() is v.pila
     v.comandos.entradas[1].setText("0.2")
     v.comandos._agregar(), esperar(v)
     v._abrir_menu([0], v.pos())
@@ -855,6 +855,183 @@ def test_probar_no_se_queda_esperando_si_falta_el_archivo(ventana, tmp_path):
 
     assert _probar(None, ventana, str(tmp_path / "no.py"), str(tmp_path / "a.png")) == 1
     assert "not found" in (tmp_path / "a.txt").read_text(encoding="utf-8")
+
+
+# ---- revisión de una búsqueda --------------------------------------------------------------
+ENSAMBLE = """from myonx import SolidModel
+m = SolidModel()
+base = m.box((0, 0, 0), (100, 60, 10))
+for x in (15, 85):
+    m.subtract(base, m.cylinder((x, 30, -1), "z", 5, 12))
+left = m.box((30, 10, 10), (15, 40, 30))
+right = m.box((60, 10, 10), (15, 40, 30))
+lid = m.box((30, 10, 40.2), (45, 40, 5))
+"""
+
+
+def buscar(v, titulo, codigo=ENSAMBLE, **campos):
+    v._cargar(codigo, None), esperar(v)
+    comando(v, titulo, **campos)
+    v.comandos._agregar(), esperar(v)
+
+
+def pixel_de(v, punto):
+    (p,), _ = v.vista._proyectar(np.array([punto], float))
+    return p
+
+
+def test_unir_contactos_eligiendo_en_la_vista(ventana):
+    v = ventana
+    buscar(v, "Bond contacts")
+    assert v.pila.currentWidget() is v.panel_revision and v.panel_revision.lista.count() == 2
+    assert v.editor.codigo() == ENSAMBLE  # buscar no escribe nada
+    assert v.vista._actores["faces"].prop.opacity < 0.3
+    assert set(v.vista.renderer.actors) >= {"hallados"} and "confirmados" not in v.vista.renderer.actors
+    assert not v.panel_revision.boton.isEnabled()
+    # Los contactos quedan dentro del ensamble: se eligen a través de los cuerpos transparentes.
+    v.vista.view_xy(negative=True)
+    v.vista.render()
+    v.vista.clic(*pixel_de(v, (37, 30, 10)))
+    assert len(v.panel_revision.elegidos()) == 1 and "confirmados" in v.vista.renderer.actors
+    v.vista.clic(*pixel_de(v, (37, 30, 10)))
+    assert v.panel_revision.elegidos() == set()
+    v.vista.clic(*pixel_de(v, (67, 30, 10)))
+    v.vista.clic(*pixel_de(v, (5, 5, 0)))  # una cara que no se encontró no cuenta
+    assert v.panel_revision.boton.text() == "Bond (1)"
+    v.panel_revision.boton.click(), esperar(v)
+    assert v.editor.codigo() == ENSAMBLE + "m.bond(base, right)\n"
+    assert v.escena["error"] is None and v.pila.currentWidget() is v.comandos
+    assert v.vista._actores["faces"].prop.opacity == 1
+
+
+def test_elegir_en_la_lista_y_cancelar(ventana):
+    v = ventana
+    buscar(v, "Bond contacts")
+    v.panel_revision.todos.click()
+    assert v.panel_revision.boton.text() == "Bond (2)" and "hallados" not in v.vista.renderer.actors
+    v.panel_revision.cerrar.click()
+    assert v.editor.codigo() == ENSAMBLE and v.revision is None and v.pila.currentWidget() is v.comandos
+    assert "confirmados" not in v.vista.renderer.actors and not v.seleccionar.isHidden()
+
+
+@pytest.mark.parametrize("salir", ["texto", "pestana", "ejecutar"])
+def test_la_revision_termina_si_cambia_otra_cosa(ventana, salir):
+    v = ventana
+    buscar(v, "Bond contacts")
+    if salir == "texto":
+        v.editor.poner(v.editor.codigo() + "# x\n")
+    elif salir == "pestana":
+        v.poner_apartado("thermal")
+    else:
+        v.ejecutar("geometria"), esperar(v)
+    assert v.revision is None and v.pila.currentWidget() is v.comandos and v.vista._revision is None
+    v.poner_apartado("geometria")
+
+
+@pytest.mark.parametrize(
+    "titulo, campos, espera",
+    [
+        ("Clearance", {"Maximum gap": "0.5"}, ["m.close_gap(left, lid)", "m.close_gap(lid, right)"]),
+        ("Fill holes", {}, ["m.remove_faces(base, ", "m.remove_faces(base, "]),
+        ("Imprint contacts", {}, ["m.imprint(base, left)", "m.imprint(base, right)"]),
+    ],
+)
+def test_confirmar_todo(ventana, titulo, campos, espera):
+    v = ventana
+    buscar(v, titulo, **campos)
+    v.panel_revision.todos.click()
+    v.panel_revision.boton.click(), esperar(v)
+    nuevas = v.editor.codigo()[len(ENSAMBLE):].splitlines()
+    assert v.escena["error"] is None, v.escena["error"]
+    assert len(nuevas) == len(espera)
+    assert all(any(n.startswith(e) for n in nuevas) for e in espera), nuevas
+    if titulo == "Fill holes":
+        assert v.escena["modelos"][0]["bodies"][0]["volume"] == pytest.approx(60000)
+
+
+def test_interferencia_desde_la_ventana(ventana):
+    v = ventana
+    codigo = ENSAMBLE + "pin = m.box((35, 20, 5), (5, 5, 10))\nm.box((60, 10, 10), (15, 40, 30))\n"
+    buscar(v, "Interference", codigo)
+    textos = [h["texto"] for h in v.revision[1]["hallazgos"]]
+    assert any("base and pin: overlapping volume 125" in t for t in textos), textos
+    assert any("right and m.bodies[" in t for t in textos), textos
+    v.panel_revision.todos.click()
+    v.panel_revision.boton.click(), esperar(v)
+    assert v.escena["error"] is None, v.escena["error"]
+    comando(v, "Interference")
+    v.comandos._agregar(), esperar(v)
+    assert v.revision is None and "nothing found" in v.estado.text()
+
+
+def test_ver_las_uniones_no_ofrece_cambios(ventana):
+    v = ventana
+    buscar(v, "Show bonded bodies", ENSAMBLE + "m.bond(base, left)\n")
+    assert v.panel_revision.boton.isHidden() and v.panel_revision.cerrar.text() == "Close"
+    assert [h["cuerpos"] for h in v.revision[1]["hallazgos"]] == [["base", "left"]]
+
+
+def test_un_valor_malo_en_la_busqueda_se_explica(ventana):
+    v = ventana
+    buscar(v, "Clearance", **{"Maximum gap": "-1"})
+    assert v.revision is None and "max_gap must be greater than zero" in v.comandos.error.text()
+
+
+def _dato(parejas, uniones=(), encimados=(), volumenes=None, clase="contact"):
+    v = volumenes or {}
+    h = [{"cuerpos": list(p), "clase": clase, "volumenes": [v.get(c, 1) for c in p]} for p in parejas]
+    return {"hallazgos": h, "uniones": [list(p) for p in uniones], "encimados": [list(p) for p in encimados]}
+
+
+def test_unir_un_grupo_avisa_de_lo_que_no_puede():
+    from myonx.aplicacion.revisor import ordenes
+
+    d = _dato(["ab", "bc", "ac", "de"])
+    assert ordenes("bond", d, {0, 1, 2, 3}, "m") == ["m.bond(a, b, c)", "m.bond(d, e)"]
+    assert ordenes("bond", d, {0}, "m") == ["m.bond(a, b)"]
+    with pytest.raises(ModelError, match="a and c also touch"):
+        ordenes("bond", d, {0, 1}, "m")
+    with pytest.raises(ModelError, match="b and c also touch"):
+        ordenes("bond", _dato(["ac", "bc"], uniones=["ab"]), {0}, "m")
+    assert ordenes("bond", _dato(["ac", "bc"], uniones=["ab"]), {0, 1}, "m") == ["m.bond(a, c, b)"]
+    with pytest.raises(ModelError, match="c and d overlap"):
+        ordenes("bond", _dato(["ac", "ad"], encimados=["cd"]), {0, 1}, "m")
+
+
+def test_cerrar_holguras_en_cadena_mueve_cada_cuerpo_una_vez():
+    from myonx.aplicacion.revisor import ordenes
+
+    d = _dato(["as", "sb", "ab"], volumenes={"a": 125, "s": 25, "b": 125}, clase="gap")
+    assert ordenes("close", d, {0, 1}, "m") == ["m.close_gap(a, s)", "m.close_gap(s, b)"]
+    with pytest.raises(ModelError, match="move twice"):
+        ordenes("close", d, {0, 1, 2}, "m")
+    d = _dato(["ab"], uniones=["bc"], volumenes={"a": 2, "b": 1}, clase="gap")
+    assert ordenes("close", d, {0}, "m") == ["m.close_gap(a, b)"]
+
+
+def test_confirmar_casos_con_uniones_previas(ventana):
+    v = ventana
+    codigo = (
+        "from myonx import SolidModel\nm = SolidModel()\na = m.box((0, 0, 0), (1, 1, 1))\nb = m.box((1, 0, 0), (1, 1, 1))\n"
+        "m.bond(a, b)\nc = m.box((0, 1, 0), (2, 1, 1))\n"
+    )
+    buscar(v, "Bond contacts", codigo)
+    v.panel_revision.poner({0})
+    v.panel_revision.boton.click()
+    assert "also touch each other" in v.panel_revision.error.text() and v.editor.codigo() == codigo and v.revision
+    v.panel_revision.todos.click()
+    v.panel_revision.boton.click(), esperar(v)
+    assert v.escena["error"] is None, v.escena["error"]
+    buscar(v, "Imprint contacts", codigo.replace("m.bond(a, b)\n", "").replace("(2, 1, 1)", "(1, 1, 1)"))
+    assert v.revision is None and "nothing found" in v.estado.text()  # ya coinciden
+
+
+def test_un_agujero_que_no_se_puede_llenar_no_se_elige(ventana):
+    v = ventana
+    buscar(v, "Fill holes", ENSAMBLE + "m.bond(base, left)\n")
+    assert "before splitting or bonding" in v.panel_revision.lista.item(0).text()
+    v.panel_revision.todos.click()
+    assert v.panel_revision.elegidos() == set() and not v.panel_revision.boton.isEnabled()
 
 
 def test_la_guia_cabe_y_se_cierra_con_la_ventana(ventana):
