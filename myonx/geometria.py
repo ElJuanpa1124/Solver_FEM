@@ -661,7 +661,7 @@ class SolidModel:
             self._uniones.append((*lados, None, f"Spot weld between {a.name} and {b.name}"))
 
     def _en_lugar(self, cuerpo, centro, area):
-        """La cara de un cuerpo con ese centro y esa área. Sigue al cuerpo si se mueve antes de mallar."""
+        """La cara de un cuerpo con ese centro y esa área."""
         return Revision(self).caras({
             f for f in self._caras_de(cuerpo)
             if math.isclose(gmsh.model.occ.getMass(2, f), area, rel_tol=1e-6)
@@ -759,7 +759,7 @@ class SolidModel:
             ids = [x.ids for x in partes]
             if not all(ids):
                 raise ModelError(f"{texto}: no faces of the bodies face each other" if any(isinstance(x, Body) for x in (a, b))
-                                 else f"{texto}: a region has no faces or edges now")  # fmt: skip
+                                 else f"{texto}: a region has no faces or edges now; if a body was moved or changed after, join it later")  # fmt: skip
             nodos, caras = [], []
             for x, i in zip(partes, ids):
                 f = i
@@ -834,6 +834,8 @@ class SolidModel:
                     f"{n} is not a straight body with a constant section between two flat ends. Fill its holes and remove the "
                     "details at its ends first"
                 )
+            if t.largo < t.ancho:
+                raise ModelError(f"{n} is shorter than the width of its section, so it does not behave as a beam")
             tramos.append(t)
         cajas = [np.array(gmsh.model.occ.getBoundingBox(3, i)) for i, _ in ids]
         d = 1e-6 * max(t.largo for t in tramos) + CERO

@@ -10,7 +10,7 @@ from PyInstaller.utils.hooks import collect_submodules, copy_metadata, get_packa
 raiz = os.path.dirname(SPECPATH)
 # Los modelos son scripts del usuario: PyInstaller no puede ver qué módulos importan.
 modulos = ["csv", "dataclasses", "datetime", "itertools", "json", "random", "statistics"]
-modulos += ["myonx." + m for m in ("geometria", "validacion_solidos", "validacion_termica", "validacion_mallado")]
+modulos += ["myonx." + m for m in ("geometria", "validacion_solidos", "validacion_termica", "validacion_mallado", "validacion_uniones")]
 modulos += ["myonx.aplicacion.trabajador", "gmsh", "pyamg"]
 # OpenCASCADE para Python: sus módulos se importan unos a otros desde código compilado.
 modulos += collect_submodules("OCP")
@@ -22,16 +22,18 @@ if not gmsh:
     raise SystemExit("no se encontró la biblioteca de Gmsh")
 binarios = [(str(p), ".") for p in dict.fromkeys(p.resolve() for p in gmsh)]
 
+perfiles = [(os.path.join(raiz, "myonx", "perfiles.csv"), "myonx")]  # el catálogo se lee junto a perfiles.py
+
 consola = Analysis(
     ["lanzador.py"], pathex=[raiz], hiddenimports=modulos, binaries=binarios,
     # PyAMG lee su propia versión al importarse. OpenCASCADE (LGPL) pide distribuir sus avisos.
-    datas=copy_metadata("pyamg") + [(licencias, "licenses/opencascade")],
+    datas=copy_metadata("pyamg") + [(licencias, "licenses/opencascade")] + perfiles,
     excludes=["tkinter", "pytest", "PySide6", "pyvista", "vtk", "vtkmodules"],
 )
 # VTK importa esos módulos por su nombre al usarlos.
 ventana = Analysis(
     ["lanzador_app.py"], pathex=[raiz],
-    datas=[(os.path.join(raiz, "ejemplos", "*.py"), "ejemplos")] + [(os.path.join(raiz, d), d) for d in ("docs", "recursos")],
+    datas=perfiles + [(os.path.join(raiz, "ejemplos", "*.py"), "ejemplos")] + [(os.path.join(raiz, d), d) for d in ("docs", "recursos")],
     hiddenimports=collect_submodules("vtkmodules.util") + collect_submodules("vtkmodules.numpy_interface"),
     excludes=["tkinter", "pytest", "gmsh", "pyamg", "OCP", "IPython"],
 )

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "myonx"
-version = "0.8.0"
+version = "0.9.0"
 description = "Thermomechanical structural analysis with finite elements"
 requires-python = ">=3.12"
 dependencies = ["numpy", "scipy", "pyamg", "gmsh>=4.15,<5", "cadquery-ocp-novtk>=8.0,<8.1"]
@@ -21,6 +21,9 @@ myonx-app = "myonx.aplicacion.ventana:main"
 
 [tool.setuptools]
 packages = ["myonx", "myonx.aplicacion"]
+
+[tool.setuptools.package-data]
+myonx = ["perfiles.csv"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

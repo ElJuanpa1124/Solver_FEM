@@ -86,6 +86,7 @@ The **Prepare** group looks for what usually has to be fixed before meshing. Eve
 | Imprint contacts | The same contacts | Marks the outline of each body on the other, without bonding them |
 | Interference | Bodies that occupy the same space | The larger one loses the common volume; of two identical ones, one is deleted |
 | Clearance | Bodies closer than a maximum gap | The largest stays in place and the others move until a face rests on it; bonded bodies move together |
+| Volume extract | Space enclosed by one body or several that touch: the inside of a tube, holes and closed voids | Creates a body that fills it, for example the fluid. Openings are closed flush with their face |
 | Fill holes | Round holes: through, blind, stepped or countersunk | Closes them. The list says which ones cannot be filled |
 | Show bonded bodies | Bodies already bonded | Nothing: it only shows them |
 
@@ -103,6 +104,33 @@ for h in m.find_holes(max_radius=2):
     m.remove_faces(h.bodies[0], h.faces)
 m.imprint(plate, block)
 ```
+
+### Joining bodies that keep their own mesh
+
+`bond` makes both bodies share nodes, so they have to touch exactly. The **Joints** group joins them without that, and also across a gap. The bodies move together at the joint and conduct heat through it without resistance.
+
+| Tool | What it finds | What it does when you confirm |
+|---|---|---|
+| Force share | Bodies not joined that touch or are closer than a maximum gap | Joins the faces that face each other |
+| Spot welds | Places for rows of spots between flat faces that face each other | Joins the bodies only at those circles |
+| Fillet weld | Straight or circular edges that rest on a flat face of another body | Adds a bead, a new body joined to both, with the material of the first |
+
+**Join selected faces or edges** is for what the search does not find: click the first field and select in the view, then click the second one and select again.
+
+```python
+m.tie(lid, box, max_gap=0.5)
+m.tie(m.edges(rib, z="min"), m.faces(plate, z="max"))
+for s in m.find_spot_welds(lower, upper, diameter=5, spacing=25):
+    print(s.point)
+m.spot_weld(lower, upper, [(20, 10, 2), (45, 10, 2)], 5)
+bead = m.weld(m.edges(tube, z="min", radius=20), plate, 4)
+fluid = m.extract_volume(tube, inside=(0, 0, 50))
+```
+
+- The stresses next to a joint are approximate, within about one element: read them farther away, or use `bond` there.
+- Two parts of a face already joined to another one follow a single partner: the first joint in the script wins.
+- Join the bodies after moving or cutting them.
+- The rest of the faces stays free, without contact: under compression, welded bodies can overlap a little.
 
 ### Repairing the geometry
 
@@ -277,7 +305,25 @@ There is a complete example: `Brake disk`, in **File > Examples**.
 
 **File > New frame model** changes the forms. Nodes and elements are numbered from 1. For beams, give the direction of the depth: `0, 0, 1` for a horizontal beam and `1, 0, 0` for a column.
 
+**Profiles** has the cross sections. **Standard profile** is a catalog of 1551 commercial steel profiles, American (W, S, HP, C, MC, L, HSS, pipe) and European (IPE, HE, IPN, UPE, UPN, L), with a drawing and the properties of each one. Choose the length unit of your model. There are also I, channel, angle, tee and rectangular tube sections with your own dimensions, and **Section from an outline** for any other shape.
+
+**Real sections**, above the view, draws each beam with the shape of its section instead of a line, also in the results.
+
 In the results you can see the deformed shape and the diagrams of axial force, shear, torsion and bending moment.
+
+- Angles bend about their inclined principal axes, so a vertical load also moves them sideways.
+- Loads and supports act at the centroid of the section. In channels, angles and tees, the torsion caused by the distance to the shear center is not included.
+
+### From solids to beams
+
+In a solid model, **Beams > Convert to beams** finds the straight bodies with a constant section, at least three times longer than wide. Choose them and press **Convert**. The program writes `frame = m.to_beams(...)` and shows the structure: its supports and loads are separate from those of the solids. Use the **Show** list to go back to the geometry.
+
+- Assign a material to the bodies first.
+- The section is exact, whatever its shape. **Change the section of beams** replaces it, for example with a standard profile.
+- Beams of bodies that touch share a node, at the intersection of their axes. If the axes do not intersect, a short beam joins them, and Messages says so.
+- To include bodies that you add later, delete the line from the script and convert again.
+
+The example `Solids to beams` compares both models of a portal frame.
 
 ## Results
 

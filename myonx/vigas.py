@@ -254,7 +254,8 @@ def armar(modelo, tramos, tocan, materiales, shear):
 
 
 def _iguales(a, b):
-    if any(abs(getattr(a, k) - getattr(b, k)) > 1e-6 * abs(getattr(a, k)) for k in ("A", "Iy", "Iz", "J")):
+    # La constante de torsión depende un poco de la malla con que se calculó.
+    if any(abs(getattr(a, k) - getattr(b, k)) > t * abs(getattr(a, k)) for k, t in (("A", 1e-6), ("Iy", 1e-6), ("Iz", 1e-6), ("J", 1e-3))):
         return False
     x, y = np.vstack(a.contorno), np.vstack(b.contorno)
     d = np.linalg.norm(x[:, None] - y[None], axis=2)
