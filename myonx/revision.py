@@ -219,8 +219,10 @@ class Revision:
         ]
 
     def contactos(self, bodies):
-        hallados, iguales, masa = [], {}, gmsh.model.occ.getMass
+        hallados, iguales, masa, ya = [], {}, gmsh.model.occ.getMass, self._ya_unidos()
         for a, b in self.pares(bodies, CERO):
+            if frozenset((id(self.de[a]), id(self.de[b]))) in ya:
+                continue
             pares = [
                 (f, g, x) for f, g in self._caras_cercanas(a, b, CERO) if (x := _comun(2, f, g)) > self._minima(f, g)
             ]
@@ -372,7 +374,7 @@ class Revision:
 
     # ---- uniones --------
     def por_unir(self, bodies, mayor):
-        ya = {frozenset(id(x) for x in u[:2]) for u in self.m._uniones}
+        ya = self._ya_unidos()
         hallados = []
         for a, b in self.pares(bodies, mayor):
             if frozenset((id(self.de[a]), id(self.de[b]))) in ya:
@@ -382,6 +384,16 @@ class Revision:
                 d = distancia((3, a), (3, b))[0]
                 hallados.append((a, b, 0.0 if d <= CERO else d, {i for p in pares for i in p}, self._menores(pares)))
         return self.juntar(hallados, "tie", lambda v: f"gap {v:.4g}" if v else "in contact", min)
+
+    def _ya_unidos(self):
+        """Parejas de cuerpos con una unión entre mallas distintas: `tie`, puntos o cordones."""
+        def dueno(x):
+            if x in self.vivos:
+                return id(x)
+            c = next((c for c in self.vivos if x.dim == 2 and x.ids and x.ids <= self.m._caras_de(c)), None)
+            return id(c)
+
+        return {frozenset(dueno(x) for x in u[:2]) for u in self.m._uniones}
 
     def puntos_de_soldadura(self, bodies, diametro, paso, borde, mayor):
         from . import soldadura
@@ -405,10 +417,16 @@ class Revision:
     def cordones(self, bodies, mayor):
         from . import soldadura
 
-        salida = []
+        salida, ids = [], {v for x, *_ in self.m._cordones for v in x.ids}
+        cordones = [f for v in ids for f in caras_de(v)]
         for a, b in self.pares(bodies, mayor):
+            if {a, b} & ids:
+                continue
             caras = {v: set(caras_de(v)) for v in (a, b)}
             for v, r in soldadura.rincones(caras, a, b, self._frente(a, b, mayor), mayor + CERO):
+                medio = self.m._muestra(1, r.arista)[4]
+                if any(np.linalg.norm(np.array(gmsh.model.getClosestPoint(2, f, list(medio))[0]) - medio) <= self.tol for f in cordones):
+                    continue  # ya tiene su cordón
                 k = (self.de[a], self.de[b]) if v == a else (self.de[b], self.de[a])
                 largo = gmsh.model.occ.getMass(1, r.arista)
                 falla = "" if gmsh.model.getType(1, r.arista) in ("Line", "Circle") else "a bead follows only straight or circular edges"

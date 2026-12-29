@@ -6,8 +6,8 @@ import ast
 import html
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPalette
+from PySide6.QtCore import QEvent, QPointF, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import perfiles
 from ..archivos import PROPIEDADES
 from ..errores import ModelError
 from . import catalogo
@@ -109,12 +110,99 @@ class _Propiedad(QWidget):
         self.dueno.editar_propiedad(self.clave)
 
 
+class _Perfil(QWidget):
+    """Un perfil del catálogo: familia, tamaño, su dibujo y sus propiedades."""
+
+    def __init__(self, texto):
+        super().__init__()
+        self.familia, self.tamano, self.dibujo, self.datos = QComboBox(), QComboBox(), Contorno(), QLabel()
+        for k, titulo in perfiles.FAMILIAS.items():
+            self.familia.addItem(titulo, k)
+        self.familia.setToolTip("Family of profiles")
+        self.tamano.setToolTip("Designation. You can type it to find it")
+        self.tamano.setEditable(True)
+        self.tamano.setInsertPolicy(QComboBox.NoInsert)
+        self.datos.setForegroundRole(QPalette.PlaceholderText)
+        for w in (self.familia, self.tamano):
+            w.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.unidad = "m"
+        c = QVBoxLayout(self)
+        c.setContentsMargins(0, 0, 0, 0)
+        for w in (self.familia, self.tamano, self.dibujo, self.datos):
+            c.addWidget(w)
+        self.familia.currentIndexChanged.connect(self._llenar)
+        self.tamano.currentTextChanged.connect(self.ver)
+        self.setText(texto)
+
+    def _llenar(self, *_):
+        self.tamano.blockSignals(True)
+        self.tamano.clear()
+        self.tamano.addItems(perfiles.nombres(self.familia.currentData()))
+        self.tamano.blockSignals(False)
+        self.ver()
+
+    def text(self):
+        return self.tamano.currentText()
+
+    def setText(self, texto):
+        try:
+            self.familia.setCurrentIndex(self.familia.findData(perfiles.buscar(texto)["family"]))
+        except ModelError:
+            pass
+        if not self.tamano.count():
+            self._llenar()
+        self.tamano.setCurrentText(texto)
+
+    def ver(self, *_):
+        try:
+            p, _ = perfiles.propiedades(self.text(), self.unidad)
+        except ModelError:
+            self.dibujo.poner([])
+            self.datos.setText("Not in the catalog")
+            return
+        self.dibujo.poner(p.contorno)
+        u = self.unidad
+        self.datos.setText(f"A = {p.A:.4g} {u}²\nIz = {p.Iz:.4g} {u}⁴\nIy = {p.Iy:.4g} {u}⁴\nJ = {p.J:.4g} {u}⁴")
+
+
+class Contorno(QWidget):
+    """Dibujo de una sección, con el eje y hacia arriba."""
+
+    def __init__(self):
+        super().__init__()
+        self.lazos = []
+        self.setFixedHeight(110)
+
+    def poner(self, lazos):
+        self.lazos = lazos
+        self.update()
+
+    def paintEvent(self, _):
+        if not self.lazos:
+            return
+        lo, hi = self.lazos[0].min(0), self.lazos[0].max(0)
+        escala = min((self.height() - 12) / (hi[0] - lo[0]), (self.width() - 12) / (hi[1] - lo[1]))
+        cy, cz = (lo + hi) / 2
+        camino = QPainterPath()
+        for x in self.lazos:
+            camino.addPolygon(QPolygonF([
+                QPointF(self.width() / 2 + (z - cz) * escala, self.height() / 2 - (y - cy) * escala) for y, z in (*x, x[0])
+            ]))  # fmt: skip
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(QColor("#38424e"), 1))
+        p.setBrush(QColor("#8fa9c4"))
+        p.drawPath(camino)
+        p.end()
+
+
 class Comandos(QWidget):
     """Lista de comandos y formulario del comando elegido."""
 
     agregar = Signal(str, str)  # línea del script y lugar
-    buscar = Signal(object, str)  # comando y la búsqueda como se escribe en el script
+    buscar = Signal(object, str, object)  # comando, la búsqueda como se escribe en el script y sus argumentos
     pide_seleccion = Signal(str)  # cuerpos, caras, aristas, puntos o zona; vacío si no hace falta
+    otro_lado = Signal()  # la selección de la vista pasa a otro campo del mismo formulario
 
     def __init__(self):
         super().__init__()
@@ -123,7 +211,8 @@ class Comandos(QWidget):
         self.termicos = []  # cómo se escribe cada resultado térmico del script
         self.carpeta = Path.home  # dónde se buscan los archivos
         self.relativa = str  # cómo se escribe en el script la ruta de un archivo
-        self._de_la_vista = ""
+        self._de_la_vista = {}  # {posición del campo: selección que escribió la vista}
+        self._activo = None  # campo que recibe la selección, si el comando tiene varios
         self._cargado = "", None  # material que muestra el formulario y sus propiedades en el script
         self.arbol = QTreeWidget()
         self.arbol.setHeaderHidden(True)
@@ -214,8 +303,8 @@ class Comandos(QWidget):
                 elif isinstance(e, _Cuerpos):
                     for x in e.casillas:
                         x.setChecked(x.text() in t.split(", "))
-                elif isinstance(e, _Propiedad):
-                    e.poner(t)
+                elif isinstance(e, (_Propiedad, _Perfil)):
+                    e.setText(t)
                 elif t:
                     e.setCurrentText(t)
         for e in self.entradas:  # un archivo pudo aparecer, cambiar o borrarse
@@ -237,7 +326,7 @@ class Comandos(QWidget):
         return e.currentText() if isinstance(e, QComboBox) else e.text()
 
     def elegir(self, comando):
-        self.comando, self.entradas = comando, []
+        self.comando, self.entradas, self._activo, self._de_la_vista = comando, [], None, {}
         nuevo = QWidget()
         f = QFormLayout(nuevo)
         f.setContentsMargins(0, 0, 0, 0)
@@ -258,12 +347,17 @@ class Comandos(QWidget):
                 elif c.tipo == "nombre_material":
                     e.activated.connect(lambda _, e=e: self.cargar_material(e.currentText()))
                     e.lineEdit().editingFinished.connect(lambda e=e: self._escribio_material(e.currentText()))
+            elif c.tipo == "perfil":
+                fila = e = _Perfil(c.defecto)
             elif c.tipo == "propiedad":
                 fila = e = _Propiedad(c, self)
             elif c.tipo == "bodies":
                 fila = e = _Cuerpos(self._opciones(self.escena, "body"))
             elif c.tipo in SELECCION:
                 pide = c.tipo
+                if self._activo is None:
+                    self._activo = len(self.entradas)
+                e.installEventFilter(self)
                 e.setPlaceholderText("Click in the 3D view")
             elif c.tipo in ("file", "resultados"):
                 fila = QWidget()
@@ -282,6 +376,7 @@ class Comandos(QWidget):
             if not isinstance(e, _Propiedad):
                 e.setToolTip(ayuda)
             self.entradas.append(e)
+        self._unir_unidades()
         if comando and comando.grupo == catalogo.ACOPLAR:
             self._poner_temperatura_actual()
         self.caja.replaceWidget(self.campos, nuevo)
@@ -304,6 +399,18 @@ class Comandos(QWidget):
         if comando and comando.lugar == "material":
             self._escribio_material(self.entradas[0].currentText())
         self.pide_seleccion.emit(pide)
+
+    def _unir_unidades(self):
+        """El catálogo muestra las propiedades en la unidad elegida en el formulario."""
+        perfil = next((e for e in self.entradas if isinstance(e, _Perfil)), None)
+        unidad = next((e for c, e in zip(self.comando.campos if self.comando else (), self.entradas) if c.clave == "units"), None)
+        if perfil and unidad:
+            def cambiar(texto):
+                if texto.strip("\"'") in perfiles.UNIDADES:
+                    perfil.unidad = texto.strip("\"'")
+                    perfil.ver()
+
+            unidad.currentTextChanged.connect(cambiar)
 
     def _poner_temperatura_actual(self):
         """Parte de lo que ya dice el script: agregar de nuevo reemplaza ese paso."""
@@ -386,12 +493,17 @@ class Comandos(QWidget):
             self.avisar(f"{nombre} already exists. These are its current properties: change them and press the button again")
         return False
 
+    def eventFilter(self, e, evento):
+        if evento.type() == QEvent.FocusIn and e in self.entradas and self.entradas.index(e) != self._activo:
+            self._activo = self.entradas.index(e)
+            self.otro_lado.emit()
+        return super().eventFilter(e, evento)
+
     def poner_seleccion(self, texto):
         """Escribe la selección de la vista en el campo que la espera."""
-        for c, e in zip(self.comando.campos if self.comando else (), self.entradas):
-            if c.tipo in SELECCION:
-                e.setText(texto)
-                self._de_la_vista = texto
+        if self._activo is not None:
+            self.entradas[self._activo].setText(texto)
+            self._de_la_vista[self._activo] = texto
 
     def poner_cuerpos(self, variables):
         """Escribe los cuerpos elegidos: el primero en el campo de un solo cuerpo, los demás en la lista."""
@@ -411,11 +523,10 @@ class Comandos(QWidget):
 
     def olvidar_seleccion(self):
         """Quita una selección hecha en una vista anterior, donde podía ser otra cara."""
-        if self._de_la_vista:
-            for c, e in zip(self.comando.campos if self.comando else (), self.entradas):
-                if c.tipo in SELECCION and e.text() == self._de_la_vista:
-                    e.setText("")
-        self._de_la_vista = ""
+        for k, texto in self._de_la_vista.items():
+            if self.entradas[k].text() == texto:
+                self.entradas[k].setText("")
+        self._de_la_vista = {}
 
     def _agregar(self):
         k = self.comando
@@ -423,16 +534,20 @@ class Comandos(QWidget):
             return
         try:
             variable = nombre_libre(self.codigo, k.base) if k.base else ""
-            orden = catalogo.escribir(k, [self._texto(e) for e in self.entradas], self.modelo, variable)
+            valores = [self._texto(e) for e in self.entradas]
+            orden = catalogo.escribir(k, valores, self.modelo, variable)
+            argumentos = {c.clave: v for c, v in catalogo.argumentos(k, valores)}
         except ModelError as e:
             self.avisar(str(e))
             return
         self.avisar("")
         if k.accion:
-            self.buscar.emit(k, orden)
+            self.buscar.emit(k, orden, argumentos)
             return
         self.agregar.emit(orden, k.lugar)
         if k.lugar == "material" and self.comando is k:
             nombre = self.entradas[0].currentText().strip()
             self._cargado = nombre, leer_material(self.codigo, self.modelo, nombre)
-        self.poner_seleccion("")
+        for c, e in zip(k.campos, self.entradas):
+            if c.tipo in SELECCION:
+                e.setText("")

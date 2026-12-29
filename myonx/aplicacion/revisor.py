@@ -24,9 +24,11 @@ def ordenes(accion, dato, elegidos, modelo, libre=lambda base: base):
         return _coser(elegidos, modelo, libre)
     hacer = {
         "bond": _unir, "imprint": _imprimir, "subtract": _restar, "close": _cerrar, "fill": _rellenar,
-        "remove_surfaces": _descartar,
-    }[accion]  # fmt: skip
-    return hacer(dato, elegidos, modelo)
+        "remove_surfaces": _descartar, "tie": _atar, "spot_weld": _puntear,
+    }  # fmt: skip
+    if accion in CON_NOMBRE:
+        return CON_NOMBRE[accion](dato, elegidos, modelo, libre)
+    return hacer[accion](dato, elegidos, modelo)
 
 
 def _corregir(accion, elegidos, m):
@@ -37,6 +39,59 @@ def _corregir(accion, elegidos, m):
     if accion == "merge_faces":
         return [f"{m}.{accion}({c}, {' + '.join(g)})" for c, x in grupos.items() for g in _grupos(x)]
     return [f"{m}.{accion}({c}, {' + '.join(dict.fromkeys(e for g in x for e in g))})" for c, x in grupos.items()]
+
+
+def _opcion(dato, clave):
+    """Un argumento opcional de la búsqueda, para repetirlo en la operación."""
+    v = dato.get("argumentos", {}).get(clave, "")
+    return f", {clave}={v}" if v else ""
+
+
+def _atar(dato, elegidos, m):
+    return [f"{m}.tie({', '.join(h['cuerpos'])}{_opcion(dato, 'max_gap')})" for _, h in elegidos]
+
+
+def _por_pareja(elegidos):
+    grupos = {}
+    for _, h in elegidos:
+        grupos.setdefault(tuple(h["cuerpos"]), []).append(h)
+    return grupos.items()
+
+
+def _puntear(dato, elegidos, m):
+    """Una línea por pareja de cuerpos, con todos sus puntos."""
+    lineas = []
+    for (a, b), hs in _por_pareja(elegidos):
+        puntos = ", ".join(f"({', '.join(f'{v:.6g}' for v in h['punto'])})" for h in hs)
+        lineas.append(f"{m}.spot_weld({a}, {b}, [{puntos}], {dato['argumentos']['diameter']}{_opcion(dato, 'max_gap')})")
+    return lineas
+
+
+def _con_nombres(base, llamadas, libre):
+    """Guarda cada cuerpo nuevo en una variable, para poder usarlo después."""
+    nombre = libre(base)
+    return [f"{nombre if k == 0 else libre(f'{nombre}_{k + 1}')} = {x}" for k, x in enumerate(llamadas)]
+
+
+def _soldar(dato, elegidos, m, libre):
+    cateto = dato["argumentos"]["size"]
+    return _con_nombres("weld", [
+        f"{m}.weld({' + '.join(dict.fromkeys(e for h in hs for e in h['caras']))}, {b}, {cateto}{_opcion(dato, 'max_gap')})"
+        for (_, b), hs in _por_pareja(elegidos)
+    ], libre)  # fmt: skip
+
+
+def _extraer(dato, elegidos, m, libre):
+    return _con_nombres("volume", [
+        f"{m}.extract_volume({', '.join(h['cuerpos'])}, inside=({', '.join(f'{v:.6g}' for v in h['punto'])}))" for _, h in elegidos
+    ], libre)  # fmt: skip
+
+
+def _a_vigas(dato, elegidos, m, libre):
+    return _con_nombres("frame", [f"{m}.to_beams({', '.join(h['cuerpos'][0] for _, h in elegidos)})"], libre)
+
+
+CON_NOMBRE = {"weld": _soldar, "extract_volume": _extraer, "to_beams": _a_vigas}
 
 
 def _coser(elegidos, m, libre):

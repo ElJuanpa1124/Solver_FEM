@@ -69,9 +69,9 @@ def test_nombres_y_modelo():
 def test_los_comandos_existen_y_aceptan_sus_campos(lista, clase):
     for k in lista:
         firma = inspect.signature(getattr(clase, k.metodo))
-        firma.bind(None, *(1 for c in k.campos if not c.clave), **{c.clave: 1 for c in k.campos if c.clave})
+        firma.bind(None, *(1 for c in k.campos if not c.clave), **{c.clave: 1 for c in k.campos if c.clave and not c.al_confirmar})
         relleno = {"body": "a", "bodies": "a, b", "faces": "m.faces()", "propiedad": "1", "edges": "m.edges()",
-                   "points": "m.points()", "region": "m.faces()", "material": '"acero"', "termico": "t", "resultados": "a.myx", "nombre_material": "a", "section": '"viga"',
+                   "points": "m.points()", "region": "m.faces()", "material": '"acero"', "termico": "t", "resultados": "a.myx", "nombre_material": "a", "section": '"viga"', "perfil": "IPE200", "elementos": "1, 2",
                    "file": r"C:\nuevo\pieza.step"}  # fmt: skip
         orden = catalogo.escribir(k, [c.defecto or relleno.get(c.tipo, "") for c in k.campos], "m", k.base)
 
@@ -135,7 +135,7 @@ def comando(v, titulo, **campos):
     v.comandos.elegir(k)
     for c, e in zip(v.comandos.comando.campos, v.comandos.entradas):
         if c.etiqueta in campos:
-            e.setText(campos[c.etiqueta])
+            (e.setCurrentText if hasattr(e, "setCurrentText") else e.setText)(campos[c.etiqueta])
 
 
 def test_modelar_y_resolver_con_la_ventana(ventana):
@@ -1127,6 +1127,174 @@ def test_coser_superficies_desde_la_ventana(ventana, tmp_path):
     assert nuevas[3].startswith("m.refine_edges(solid[0], ")
     (b,) = v.escena["modelos"][0]["bodies"]
     assert b["volume"] == pytest.approx(100 * 50 * 20.1) and v.escena["modelos"][0]["surfaces"] == []
+
+
+SOLDADO = """from myonx import SolidModel
+
+m = SolidModel()
+plate = m.box((0, 0, 0), (100, 80, 10))
+tube = m.cylinder((50, 40, 10), "z", 20, 60)
+m.subtract(tube, m.cylinder((50, 40, 9), "z", 16, 62))
+m.material("steel", E=200e3, nu=0.3)
+"""
+TRASLAPE = """from myonx import SolidModel
+
+m = SolidModel()
+lower = m.box((0, 0, 0), (100, 40, 2))
+upper = m.box((60, 0, 2.2), (100, 40, 2))
+m.material("steel", E=200e3, nu=0.3)
+"""
+MARCO = """from myonx import SolidModel
+
+m = SolidModel()
+column = m.box((-10, -10, 0), (20, 20, 390))
+beam = m.box((-10, -10, 390), (500, 20, 20))
+m.material("steel", E=200e3, nu=0.3)
+"""
+
+
+def confirmar(v, cuales=None):
+    if cuales is None:
+        v.panel_revision.todos.click()
+    else:
+        v.panel_revision.poner(cuales)
+    v.panel_revision.boton.click(), esperar(v)
+    assert v.escena["error"] is None, v.escena["error"]
+
+
+def test_extraer_volumen_eligiendolo_en_la_vista(ventana):
+    v = ventana
+    buscar(v, "Volume extract", SOLDADO)
+    assert v.panel_revision.lista.count() == 1 and "hallados dibujo" in v.vista.renderer.actors
+    assert v.vista._actores["faces"].prop.opacity < 0.3
+    v.vista.clic(*pixel_de(v, (50, 40, 40)))
+    assert v.panel_revision.elegidos() == {0}
+    assert "confirmados dibujo" in v.vista.renderer.actors and "hallados dibujo" not in v.vista.renderer.actors
+    confirmar(v, {0})
+    assert "volume = m.extract_volume(tube, inside=(50, 40, 40))\n" in v.editor.codigo()
+    c = next(c for c in v.escena["modelos"][0]["bodies"] if c["variable"] == "volume")
+    assert c["volume"] == pytest.approx(np.pi * 16**2 * 60)
+
+
+def test_puntos_de_soldadura_desde_la_ventana(ventana):
+    v = ventana
+    buscar(v, "Spot welds", TRASLAPE, Diameter="6", Spacing="14")
+    n = v.panel_revision.lista.count()
+    assert n >= 4
+    confirmar(v, {0, 1})
+    assert v.editor.codigo().count("m.spot_weld(lower, upper, [(") == 1 and "], 6)" in v.editor.codigo()
+    assert len(v.escena["modelos"][0]["uniones"]) == 2
+    ramas = [v.arbol.topLevelItem(k) for k in range(v.arbol.topLevelItemCount())]
+    juntas = next(r for r in ramas if r.text(0) == "Joints")
+    juntas.child(0).setSelected(True)  # señala las caras que junta
+    assert [d for d, _ in v.vista.seleccion] == [2, 2]
+
+
+def test_cordon_de_soldadura_desde_la_ventana(ventana):
+    v = ventana
+    buscar(v, "Fillet weld", SOLDADO, **{"Bead size": "4"})
+    textos = [h["texto"] for h in v.revision[1]["hallazgos"]]
+    assert len(textos) == 2 and all(t.startswith("tube on plate") for t in textos), textos
+    confirmar(v)
+    assert v.editor.codigo().count("weld = m.weld(") == 1 and ", plate, 4)" in v.editor.codigo()
+    cordon = next(c for c in v.escena["modelos"][0]["bodies"] if c["variable"] == "weld")
+    # Cada triángulo de 4 por 4 gira alrededor del tubo a la distancia de su centroide.
+    assert cordon["volume"] == pytest.approx(8 * 2 * np.pi * (20 + 4 / 3 + 16 - 4 / 3))
+    # Lo ya soldado no se vuelve a ofrecer.
+    comando(v, "Fillet weld"), v.comandos._agregar(), esperar(v)
+    assert v.revision is None
+
+
+def test_unir_lo_que_no_se_toca(ventana):
+    v = ventana
+    buscar(v, "Force share", TRASLAPE, **{"Maximum gap": "0.5"})
+    confirmar(v)
+    assert v.editor.codigo().endswith("m.tie(lower, upper, max_gap=0.5)\n")
+    comando(v, "Force share"), v.comandos._agregar(), esperar(v)
+    assert v.revision is None and "nothing found" in v.estado.text()
+
+
+def test_unir_dos_selecciones(ventana):
+    """Cada campo recibe su propia selección de la vista."""
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QFocusEvent
+    from PySide6.QtWidgets import QApplication
+
+    v = ventana
+    v._cargar(TRASLAPE, None), esperar(v)
+    v.show()
+    comando(v, "Join selected faces or edges")
+    g = v.escena["modelos"][0]
+    una, otra = (next(k for k, e in g["expresiones"].items() if e == x) for x in ('m.faces(lower, z="max")', 'm.faces(upper, z="min")'))
+    v.vista.elegir([una]), v._selecciono()
+    QApplication.sendEvent(v.comandos.entradas[1], QFocusEvent(QEvent.FocusIn))
+    assert v.vista.seleccion == [] and "apartado" in v.vista.renderer.actors
+    v.vista.elegir([otra]), v._selecciono()
+    assert [e.text() for e in v.comandos.entradas] == ['m.faces(lower, z="max")', 'm.faces(upper, z="min")', ""]
+    v.comandos._agregar(), esperar(v)
+    assert v.editor.codigo().endswith('m.tie(m.faces(lower, z="max"), m.faces(upper, z="min"))\n')
+    assert v.escena["error"] is None
+
+
+def test_de_solidos_a_vigas_y_un_perfil_del_catalogo(ventana):
+    v = ventana
+    buscar(v, "Convert to beams", MARCO)
+    assert v.panel_revision.lista.count() == 2
+    confirmar(v)
+    assert "frame = m.to_beams(column, beam)" in v.editor.codigo()
+    # Se pasa solo a la estructura nueva, y ahí se queda al agregar cosas.
+    assert v.comandos.tipo == "barras" and v.comandos.modelo == "frame" and v._modelo()["variable"] == "frame"
+    v.real.setChecked(True)
+    assert "vigas" in v.vista.renderer.actors and "barras" not in v.vista.renderer.actors
+    comando(v, "Standard profile", **{"Length unit of the model": '"mm"', "Name": "rolled"})
+    perfil = v.comandos.entradas[0]
+    perfil.setText("IPE200")
+    assert "A = 2851 mm²" in perfil.datos.text(), perfil.datos.text()
+    v.comandos._agregar(), esperar(v)
+    assert v.editor.codigo().endswith('frame.standard_section("IPE200", name="rolled", units="mm", shear=False)\n')
+    assert v._modelo()["variable"] == "frame" and "rolled" in v._modelo()["sections"]
+    comando(v, "Change the section of beams", Section='"rolled"', Elements="1, 2")
+    v.comandos._agregar(), esperar(v)
+    assert v._modelo()["seccion_de"] == ["rolled", "rolled"]
+    for titulo, campos in (("Support", {"Node": "1"}), ("Nodal load", {"Node": "3", "fz": "-100"}), ("Structural analysis", {})):
+        comando(v, titulo, **campos)
+        v.comandos._agregar(), esperar(v)
+        assert v.escena["error"] is None, v.escena["error"]
+    assert v.que.currentText() == "Result: result" and v.comandos.tipo == "barras"
+    assert {"vigas", "solido"} <= set(v.vista.renderer.actors)
+    v.real.setChecked(False)
+    assert "vigas" not in v.vista.renderer.actors
+
+
+def test_un_solido_sin_material_no_se_convierte(ventana):
+    v = ventana
+    buscar(v, "Convert to beams", MARCO.replace("m.material", "# m.material"))
+    v.panel_revision.todos.click()
+    assert v.panel_revision.elegidos() == set() and "assign a material" in v.panel_revision.lista.item(0).text()
+
+
+def test_la_forma_real_cubre_la_seccion_con_sus_huecos():
+    from myonx.aplicacion import trabajador
+    from myonx.aplicacion.vista import _vigas_reales
+
+    m = FrameModel()
+    a, b = m.node(0, 0, 0), m.node(2, 0, 0)
+    m.material("s", 1.0)
+    m.box_section("box", 0.2, 0.1, 0.01, 0.02)
+    m.angle_section("angle", 0.1, 0.06, 0.01)
+    m.section("plain", 0.01, 1e-5, 1e-5, 1e-5)
+    for s in ("box", "angle", "plain"):
+        m.beam(a, b, "s", s)
+    dato = trabajador._forma_real(m)
+    forma, sin = _vigas_reales(dato, np.array([[0, 0, 0], [2, 0, 0]] * 3, float), 2)
+    assert sin == [2]
+    partes = forma.clean().split_bodies()
+    # La orientación de las caras no es la misma en todas: el volumen sale de las tapas.
+    tapas = [f for f in forma.regular_faces if np.ptp(forma.points[f][:, 0]) == 0]
+    x = forma.points[np.array(tapas)]
+    area = np.linalg.norm(np.cross(x[:, 1] - x[:, 0], x[:, 2] - x[:, 0]), axis=1).sum() / 2
+    assert area == pytest.approx(2 * (m.sections["box"].A + m.sections["angle"].A), rel=1e-6)
+    assert len(partes) >= 1
 
 
 def test_la_guia_cabe_y_se_cierra_con_la_ventana(ventana):

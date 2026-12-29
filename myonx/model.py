@@ -261,14 +261,7 @@ class FrameModel:
         ends = {None: (), "i": (4, 5), "j": (10, 11), "both": (4, 5, 10, 11)}
         if hinged not in ends:
             raise ModelError('hinged must be "i", "j" or "both"')
-        n = self._elemento("beam", i, j, material, section, y_axis, ends[hinged])
-        s = self.elements[n].section
-        faltan = {"plane": ("Iz",), "grid": ("Iy", "J"), "space": ("Iy", "Iz", "J")}
-        for prop in faltan[self.kind]:
-            if getattr(s, prop) <= 0:
-                del self.elements[n]
-                raise ModelError(f"section {section!r} needs {prop} to be used in a beam")
-        return n
+        return self._elemento("beam", i, j, material, section, y_axis, ends[hinged])
 
     def _elemento(self, kind, i, j, material, section, y_axis, libres):
         self._nodo(i), self._nodo(j)
@@ -285,9 +278,9 @@ class FrameModel:
             raise ModelError(f"in a {self.kind} model, y_axis must lie in the X-Y plane")
         n = len(self.elements) + 1
         s = self.sections[section]
+        if kind == "beam":
+            self._sirve(section)
         if s.giro and kind == "beam":
-            if self.kind != "space":
-                raise ModelError(f"section {section!r} has inclined principal axes and bends out of the plane: use a space model")
             R = np.array([R[0], *girar(np.eye(2), -s.giro) @ R[1:]])
         # Un giro sin rigidez propia no se puede condensar.
         libres = tuple(g for g in libres if (s.Iy if g in (4, 10) else s.Iz) > 0)
@@ -295,6 +288,36 @@ class FrameModel:
             kind, i, j, self.materials[material], s, R, L, libres
         )
         return n
+
+    def change_section(self, section, *elements):
+        """Gives another section to elements that already exist, for example a standard profile to a converted beam."""
+        if section not in self.sections:
+            raise ModelError(f"section {section!r} does not exist")
+        if not elements:
+            raise ModelError("change_section needs one or more elements")
+        s = self.sections[section]
+        for n in elements:
+            if n not in self.elements:
+                raise ModelError(f"element {n!r} does not exist")
+            e = self.elements[n]
+            if e.kind == "beam":
+                self._sirve(section)
+            R = e.R
+            if e.kind == "beam" and s.giro != e.section.giro:
+                R = np.array([R[0], *girar(np.eye(2), e.section.giro - s.giro) @ R[1:]])
+            # Las cargas repartidas están en los ejes del elemento.
+            e.q0, e.q1 = R @ e.R.T @ e.q0, R @ e.R.T @ e.q1
+            e.section, e.R = s, R
+
+    def _sirve(self, section):
+        """Comprueba que una sección tenga lo que necesita una viga de este modelo."""
+        s = self.sections[section]
+        faltan = {"plane": ("Iz",), "grid": ("Iy", "J"), "space": ("Iy", "Iz", "J")}
+        for prop in faltan[self.kind]:
+            if getattr(s, prop) <= 0:
+                raise ModelError(f"section {section!r} needs {prop} to be used in a beam")
+        if s.giro and self.kind != "space":
+            raise ModelError(f"section {section!r} has inclined principal axes and bends out of the plane: use a space model")
 
     def _nodo(self, n):
         if n not in self.nodes:

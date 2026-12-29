@@ -153,10 +153,11 @@ def _revisar(orden, espacio, modelos, escenas, lugar, nombres):
         for i, e in enumerate(escritos):
             texto = texto.replace(f"\0{i}", e)
         region = h.faces or h.edges
-        ids = sorted(region.ids)
+        ids = sorted(region.ids) if region else []
         r.append({
             "clase": h.kind, "valor": h.value, "texto": texto, "cuerpos": escritos, "volumenes": [c.volume for c in h.bodies],
-            "ids": [(region.dim, i) for i in sorted((h.shown or region).ids)],
+            "ids": [(region.dim, i) for i in sorted((h.shown or region).ids)] if region else [],
+            "punto": h.point, "dibujo": h.drawing,
             "igual": h.matched, "problema": h.problem,
             "caras": [escenas[k]["expresiones"].get((region.dim, i)) for i in ids],
         })  # fmt: skip
@@ -253,6 +254,7 @@ def _solido(m, variable, nombres, modo=""):
         ],
         "materials": list(m.materials),
         "marcas": _marcas(m),
+        "uniones": _uniones(m),
         # Por análisis; la de un script que no los separa va con la clave vacía.
         "mallas": {a or "": _malla(x) for a, x in mallas.items()},
     }
@@ -306,6 +308,18 @@ def _marcas(m):
     r += [("load", titulos[t], z) for z, t, _ in m._cargas]
     r += [("termica", titulos[t], z) for t, z, *_ in m._termicas if t != "heat_generation"]
     return [{"clase": c, "titulo": t, "region": z.texto, "dim": z.dim, "ids": sorted(z.ids)} for c, t, z in r]
+
+
+def _uniones(m):
+    """Las uniones entre mallas distintas y las caras o aristas que juntan."""
+    r = []
+    for a, b, maxima, texto in m._uniones:
+        try:
+            partes = m._partes_de_union(a, b, maxima)
+        except ModelError:  # uno de los cuerpos ya no existe; se avisa al mallar
+            partes = []
+        r.append({"titulo": texto, "ids": [(x.dim, i) for x in partes for i in sorted(x.ids)]})
+    return r
 
 
 def _malla(malla):
@@ -499,6 +513,20 @@ def _barras(m, variable):
         "cargas": {n - 1: np.asarray(f, float) for n, f in m.cargas.items()},
         "materials": list(m.materials),
         "sections": list(m.sections),
+        **_forma_real(m),
+    }
+
+
+def _forma_real(m):
+    """Con qué se dibuja cada elemento como sólido: sus ejes y el contorno de su sección, en ellos."""
+    from ..seccion import girar
+
+    contornos = {n: [girar(x, s.giro) for x in s.contorno] for n, s in m.sections.items()}
+    nombre = {id(s): n for n, s in m.sections.items()}
+    return {
+        "axes": np.array([e.R for e in m.elements.values()]).reshape(-1, 3, 3),
+        "contornos": contornos,
+        "seccion_de": [nombre.get(id(e.section), "") for e in m.elements.values()],
     }
 
 
@@ -541,7 +569,7 @@ def _resultado(r, titulo):
     return {
         "clase": "barras", "titulo": titulo, "points": np.concatenate(puntos) if puntos else np.zeros((0, 3)),
         "por_elemento": n, "u": u, "campos": campos, "times": None, "summary": r.summary(),
-        "axes": np.array([e.R for e in m.elements.values()]),
+        **_forma_real(m),
     }  # fmt: skip
 
 

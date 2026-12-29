@@ -680,7 +680,9 @@ class SolidModel:
         self._activar()
         r = Revision(self)
         maxima = 0.01 * r.talla if max_gap is None else _positivo("max_gap", max_gap)
+        # Las orillas de otros cordones caen en el mismo lugar que las del cuerpo soldado.
         ids = self._ids(edges, 1)
+        ids = ids - {e for x, *_ in self._cordones if x.ids for e in x.edges().ids} or ids
         duenos = [c for c in r.vivos if c is not b and ids <= c.edges().ids]
         if not duenos:
             raise ModelError("the edges must belong to one body, different from the other one")
