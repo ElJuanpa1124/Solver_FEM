@@ -20,7 +20,7 @@ from ..model import FrameModel
 from .vigia import Alto, HaceFalta, Vigia
 
 
-def ejecutar(archivo, salida, modo="solve", original=None, apartado="", guardados=None, carpeta=None):
+def ejecutar(archivo, salida, modo="solve", original=None, apartado="", guardados=None, carpeta=None, revisar=None):
     """Ejecuta `archivo` y guarda la escena en `salida`. Devuelve True si no hubo errores.
 
     modo: "geometria", "solidos" (solo los que el script malla aparte), "malla", "temperaturas" (llevarlas
@@ -28,10 +28,11 @@ def ejecutar(archivo, salida, modo="solve", original=None, apartado="", guardado
     original: ruta del script del usuario cuando `archivo` es una copia sin guardar.
     apartado: "termico" o "estructural" para calcular solo eso; vacío, todo el script.
     guardados: carpeta donde quedan las temperaturas, para no repetir un cálculo que no cambió.
+    revisar: búsqueda que se hace sobre la geometría al terminar, por ejemplo "m.find_contacts()".
     carpeta: donde se escriben la consola y los resultados al resolver; None, en ninguna parte.
     """
     if not carpeta or modo != "solve":
-        return _ejecutar(archivo, salida, modo, original, apartado, guardados, None)
+        return _ejecutar(archivo, salida, modo, original, apartado, guardados, None, revisar)
     from .. import salida as archivos
 
     carpeta, analisis = Path(carpeta), apartado or "solve"
@@ -89,7 +90,7 @@ def _escribir_resultados(vigia, nombres, apartado, carpeta, resumenes):
         resumenes.append((f"{a} result {nombre}", f"{r.summary()}\nFiles: {', '.join(e)}"))
 
 
-def _ejecutar(archivo, salida, modo, original, apartado, guardados, resultados):
+def _ejecutar(archivo, salida, modo, original, apartado, guardados, resultados, revisar=None):
     codigo = Path(archivo).read_text(encoding="utf-8-sig").replace("\r\n", "\n")
     archivo = Path(original or archivo).resolve()
     guardados = Path(guardados) if guardados else None
@@ -121,11 +122,40 @@ def _ejecutar(archivo, salida, modo, original, apartado, guardados, resultados):
             "times": None, "interpolada": True,
             "summary": f"Temperature on the structural mesh: {T.min():.5g} to {T.max():.5g} at {len(T)} nodes",
         })  # fmt: skip
+    if revisar and error is None:
+        escena["revision"] = _revisar(revisar, espacio, vigia.modelos, escena["modelos"], lugar, nombres)
     if resultados and error is None:
         _escribir_resultados(vigia, nombres, apartado, *resultados)
     with open(salida, "wb") as f:
         pickle.dump(escena, f, protocol=pickle.HIGHEST_PROTOCOL)
     return error is None
+
+
+def _revisar(orden, espacio, modelos, escenas, lugar, nombres):
+    """Hace una búsqueda y describe lo encontrado con los números y nombres de la escena."""
+    try:
+        hallazgos = eval(orden, dict(espacio))
+    except Exception as e:
+        texto = str(e) if isinstance(e, ModelError) else "".join(traceback.format_exception_only(e)).strip()
+        print(f"✗ {texto}", file=sys.stderr, flush=True)
+        return {"error": texto, "hallazgos": [], "modelo": 0}
+    r, k = [], 0
+    for h in hallazgos:
+        m = h.bodies[0].model
+        k = lugar[id(m)]
+        escritos = [nombres.get(id(c)) or f"{escenas[k]['variable']}.bodies[{m.bodies.index(c)}]" for c in h.bodies]
+        texto = h.text
+        for c, e in zip(h.bodies, escritos):
+            texto = texto.replace(c.name, f"\0{escritos.index(e)}", 1)
+        for i, e in enumerate(escritos):
+            texto = texto.replace(f"\0{i}", e)
+        ids = sorted(h.faces.ids)
+        r.append({
+            "clase": h.kind, "texto": texto, "cuerpos": escritos, "volumenes": [c.volume for c in h.bodies],
+            "ids": sorted((h.shown or h.faces).ids),
+            "caras": [escenas[k]["expresiones"].get((2, i)) for i in ids],
+        })  # fmt: skip
+    return {"error": None, "hallazgos": r, "modelo": k}
 
 
 def _correr(codigo, archivo, modo, apartado, guardados, de_verdad):
@@ -473,9 +503,12 @@ def _resultado(r, titulo):
 
 
 def main(argv):
-    modo, archivo, salida, original, apartado, guardados, carpeta = (*argv, *[""] * 7)[:7]
+    modo, archivo, salida, original, apartado, guardados, carpeta, revisar = (*argv, *[""] * 8)[:8]
     sys.dont_write_bytecode = True  # el script no debe dejar archivos junto al modelo
     for s in (sys.stdout, sys.stderr):
         if hasattr(s, "reconfigure"):
             s.reconfigure(encoding="utf-8", line_buffering=True)
-    return 0 if ejecutar(archivo, salida, modo, original or None, apartado, guardados or None, carpeta or None) else 1
+    bien = ejecutar(
+        archivo, salida, modo, original or None, apartado, guardados or None, carpeta or None, revisar or None
+    )  # fmt: skip
+    return 0 if bien else 1

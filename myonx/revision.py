@@ -1,0 +1,272 @@
+"""Busca en la geometría lo que conviene arreglar antes de mallar. Nada de aquí cambia el modelo.
+
+Cada búsqueda devuelve una lista de `Finding`. Las operaciones que los corrigen están en `SolidModel`.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+from dataclasses import dataclass
+
+import gmsh
+import numpy as np
+
+
+@dataclass(frozen=True, eq=False)
+class Finding:
+    """Something found in the geometry: the bodies and faces involved and a measure of it."""
+
+    kind: str  # contact, interference, duplicate, gap, hole o connection
+    bodies: tuple
+    faces: object  # Selection
+    value: float  # área, volumen, distancia o radio, según el caso
+    text: str
+    shown: object = None  # las caras que mejor lo señalan, si no son todas; por ejemplo, la menor de las que se tocan
+
+    def __repr__(self):
+        return f"<{self.kind}: {self.text}>"
+
+
+def _caja(dim, i):
+    c = np.array(gmsh.model.occ.getBoundingBox(dim, i))
+    return c[:3], c[3:]
+
+
+def _cerca(a, b, d):
+    return bool((a[0] <= b[1] + d).all() and (b[0] <= a[1] + d).all())
+
+
+def _comun(dim, a, b, mover=None):
+    """Volumen o área que comparten dos entidades. Trabaja con copias, que después se borran.
+
+    Con `mover`, la segunda se desplaza antes ese vector.
+    """
+    o = gmsh.model.occ
+    copias = o.copy([(dim, a)]), o.copy([(dim, b)])
+    if mover is not None:
+        o.translate(copias[1], *mover)
+    sobran = []
+    try:
+        sobran = o.intersect(*copias)[0]
+        return sum(o.getMass(d, i) for d, i in sobran if d == dim)
+    except Exception:
+        sobran = [x for c in copias for x in c]
+        return 0.0
+    finally:
+        vivos = set(o.getEntities())
+        o.remove([x for x in sobran if x in vivos], recursive=True)
+
+
+def caras_de(v):
+    return sorted({int(t) for t in gmsh.model.getAdjacencies(3, v)[1]})
+
+
+def distancia(a, b):
+    """(distancia, vector que lleva el primero al segundo) entre dos entidades (dim, id)."""
+    d, *p = gmsh.model.occ.getDistance(*a, *b)
+    return d, np.array(p[3:]) - np.array(p[:3])
+
+
+class Revision:
+    """Los volúmenes de un modelo, cada uno con el cuerpo más pequeño que lo contiene."""
+
+    def __init__(self, modelo):
+        modelo._activar()
+        self.m = modelo
+        self.vivos = [c for c in modelo.bodies if c.ids]
+        self.de = {}
+        for c in sorted(self.vivos, key=lambda c: len(c.ids)):
+            for i in c.ids:
+                self.de.setdefault(i, c)
+        self.cajas = {i: _caja(3, i) for i in self.de}
+        self.talla = 0.0
+        if self.cajas:
+            c = np.array(list(self.cajas.values()))
+            self.talla = float(np.linalg.norm(c[:, 1].max(0) - c[:, 0].min(0)))
+        self.tol = 1e-6 * self.talla
+        self.pegados = modelo._pares()
+
+    def cuerpos(self, bodies):
+        """Volúmenes en que se busca: los de esos cuerpos, o todos."""
+        if not bodies:
+            return set(self.de)
+        return set().union(*(c.ids for c in self.m._lista(bodies)))
+
+    def pares(self, bodies, d):
+        """Parejas de volúmenes de cuerpos distintos, sin unir, cuyas cajas están a menos de `d`."""
+        for a, b in itertools.combinations(sorted(self.cuerpos(bodies)), 2):
+            if self.de[a] is not self.de[b] and frozenset((a, b)) not in self.pegados:
+                if _cerca(self.cajas[a], self.cajas[b], d):
+                    yield a, b
+
+    def caras(self, ids, cuerpos):
+        """Selección de esas caras. Las reconoce por su lugar y su área: sus números cambian con otras operaciones."""
+        from .geometria import Selection
+
+        def datos(fs):
+            o = gmsh.model.occ
+            return np.array([(o.getMass(2, f), *o.getCenterOfMass(2, f)) for f in fs]).reshape(-1, 4)
+
+        pedidas, tol = datos(sorted(ids)), self.tol
+        area = np.maximum(tol * np.sqrt(pedidas[:, 0]), 1e-9 * pedidas[:, 0])
+
+        def buscar():
+            fs = sorted({f for c in cuerpos for v in c.ids for f in caras_de(v)})
+            if not fs:
+                return set()
+            d = np.abs(datos(fs)[:, None] - pedidas[None])
+            return {f for f, si in zip(fs, ((d[..., 0] <= area) & (d[..., 1:] <= tol).all(-1)).any(1)) if si}
+
+        return Selection(self.m, 2, buscar, f"{len(pedidas)} faces")
+
+    def juntar(self, hallados, kind, texto, valor=sum):
+        """Un hallazgo por pareja de cuerpos, aunque se toquen en varios de sus volúmenes."""
+        r = {}
+        for a, b, v, caras, *senal in hallados:
+            k = self.de[a], self.de[b]
+            k = k if k in r or k[::-1] not in r else k[::-1]
+            r.setdefault(k, []).append((v, caras, senal[0] if senal else caras))
+        salida = []
+        for k, x in r.items():
+            v = valor(t for t, *_ in x)
+            texto_k = f"{k[0].name} and {k[1].name}: {texto(v)}"
+            caras, senal = (self.caras(set().union(*(t[i] for t in x)), k) for i in (1, 2))
+            salida.append(Finding(kind, k, caras, v, texto_k, senal))
+        return salida
+
+    def encimados(self, a, b):
+        """Volumen que ocupan los dos a la vez; cero si solo se tocan."""
+        v = _comun(3, a, b)
+        menor = min(gmsh.model.occ.getMass(3, a), gmsh.model.occ.getMass(3, b))
+        return v if v > 1e-6 * menor else 0.0
+
+    # ---- búsquedas ------------------------------------------------------------------
+    def interferencias(self, bodies):
+        masa, hallados, iguales = gmsh.model.occ.getMass, [], []
+        for a, b in self.pares(bodies, 0):
+            if v := self.encimados(a, b):
+                x = a, b, v, {*caras_de(a), *caras_de(b)}, set(caras_de(min(a, b, key=lambda i: masa(3, i))))
+                uno = len(self.de[a].ids) == len(self.de[b].ids) == 1
+                mismo = uno and all(math.isclose(v, masa(3, i), rel_tol=1e-6) for i in (a, b))
+                (iguales if mismo else hallados).append(x)
+        return [
+            *self.juntar(iguales, "duplicate", lambda v: "they are the same body twice"),
+            *self.juntar(hallados, "interference", lambda v: f"overlapping volume {v:.4g}"),
+        ]
+
+    def contactos(self, bodies):
+        hallados = []
+        for a, b in self.pares(bodies, self.tol):
+            pares = [
+                (f, g, area) for f, g in self._caras_cercanas(a, b, self.tol) if (area := _comun(2, f, g)) > self.tol * self.talla
+            ]
+            if pares and not self.encimados(a, b):
+                hallados.append((a, b, sum(x for *_, x in pares), {i for f, g, _ in pares for i in (f, g)}, self._menores(pares)))
+        return self.juntar(hallados, "contact", lambda v: f"contact area {v:.4g}")
+
+    @staticmethod
+    def _menores(pares):
+        """La cara más pequeña de cada pareja: una placa grande puede tocar a muchos cuerpos con la misma cara."""
+        return {min(p[:2], key=lambda f: gmsh.model.occ.getMass(2, f)) for p in pares}
+
+    def _caras_cercanas(self, a, b, d):
+        cajas = {f: _caja(2, f) for v in (a, b) for f in caras_de(v)}
+        return [(f, g) for f in caras_de(a) for g in caras_de(b) if f != g and _cerca(cajas[f], cajas[g], d)]
+
+    def holguras(self, bodies, mayor):
+        hallados = []
+        for a, b in self.pares(bodies, mayor):
+            d, vector = distancia((3, a), (3, b))
+            if self.tol < d <= mayor:
+                hasta = d * (1 + 1e-6) + self.tol
+                pares = [x for x in self._caras_cercanas(a, b, hasta) if distancia((2, x[0]), (2, x[1]))[0] <= hasta]
+                # Las que quedarían en contacto; las de los lados solo comparten el borde más cercano.
+                frente = [x for x in pares if _comun(2, *x, mover=-vector) > self.tol * self.talla]
+                caras = {i for x in frente or pares for i in x}
+                hallados.append((a, b, d, caras, self._menores(frente or pares)))
+        return self.juntar(hallados, "gap", lambda v: f"gap {v:.4g}", min)
+
+    def uniones(self, bodies):
+        ids = self.cuerpos(bodies)
+        hallados = []
+        for f, (a, b) in self.m._interiores(ids).items():
+            if self.de[a] is not self.de[b]:
+                hallados.append((a, b, gmsh.model.occ.getMass(2, f), {f}))
+        return self.juntar(hallados, "connection", lambda v: f"bonded area {v:.4g}")
+
+    # ---- agujeros ---------------------------------------------------------------------
+    def agujeros(self, bodies, mayor):
+        salida = []
+        for v in sorted(self.cuerpos(bodies)):
+            for caras, radio in self._agujeros_de(v):
+                if mayor is None or radio <= mayor * (1 + 1e-6):
+                    c = self.de[v]
+                    texto = f"{c.name}: hole, diameter {2 * radio:.4g}"
+                    salida.append(Finding("hole", (c,), self.caras(caras, (c,)), radio, texto))
+        return salida
+
+    def _cilindro(self, v, f):
+        """(punto del eje, dirección, radio, ángulo que abarca) si la cara es el interior de un agujero."""
+        g = gmsh.model
+        (u0, t0), (u1, t1) = g.getParametrizationBounds(2, f)
+        uv = [[u0 + x * (u1 - u0), (t0 + t1) / 2] for x in (0.3, 0.6)]
+        p = np.array([g.getValue(2, f, q) for q in uv])
+        n = np.array([g.getNormal(f, q) for q in uv])
+        a, b = g.getPrincipalCurvatures(f, uv[0])[:2]
+        curva = max(abs(a[0]), abs(b[0]))
+        if curva <= 0:
+            return None
+        r = 1 / curva
+        # Hacia el eje, los dos puntos llegan al mismo lugar; hacia afuera, no.
+        signo = min((1, -1), key=lambda s: np.linalg.norm((p[0] + s * r * n[0]) - (p[1] + s * r * n[1])))
+        dentro = signo * n[0]
+        if g.isInside(3, v, list(p[0] + 1e-3 * r * dentro)):
+            return None  # hay material hacia el eje: es una saliente o un redondeo hacia afuera
+        eje = np.array(g.getDerivative(2, f, uv[0])[3:])
+        return p[0] + r * dentro, eje / np.linalg.norm(eje), r, abs(u1 - u0)
+
+    def _agujeros_de(self, v):
+        """[(caras, radio mayor)] de los agujeros redondos de un volumen, con su fondo y sus escalones."""
+        caras = caras_de(v)
+        aristas = {f: {int(t) for t in gmsh.model.getAdjacencies(2, f)[1]} for f in caras}
+        veces = {}
+        for s in aristas.values():
+            for e in s:
+                veces[e] = veces.get(e, 0) + 1
+        # Un cilindro puede estar partido en varias caras: cuentan juntas las del mismo eje y radio que se tocan.
+        partes = []
+        for f in caras:
+            if gmsh.model.getType(2, f) == "Cylinder" and (c := self._cilindro(v, f)):
+                partes.append(({f}, c))
+        grupos = []
+        while partes:
+            juntas, c = partes.pop()
+            angulo, crece = c[3], True
+            while crece:
+                crece = False
+                for x in list(partes):
+                    fs, k = x
+                    fuera = np.linalg.norm(np.cross(k[0] - c[0], c[1]))
+                    mismo = abs(k[2] / c[2] - 1) < 1e-4 and fuera < 1e-4 * c[2] and abs(k[1] @ c[1]) > 1 - 1e-6
+                    if mismo and any(aristas[i] & aristas[j] for i in juntas for j in fs):
+                        juntas, angulo, crece = juntas | fs, angulo + k[3], True
+                        partes.remove(x)
+            if angulo > 2 * math.pi * (1 - 1e-6):
+                grupos.append((juntas, c[2]))
+        # El fondo y los escalones son las caras cuyas aristas son todas de los agujeros (o solo suyas).
+        usadas = {f for g, _ in grupos for f in g}
+        cambia = True
+        while cambia:
+            cambia = False
+            for f in caras:
+                suyas = {e for e in aristas[f] if veces[e] > 1}
+                if f in usadas or not suyas:
+                    continue
+                tocan = [g for g in grupos if any(suyas & aristas[i] for i in g[0])]
+                if tocan and suyas <= {e for g, _ in tocan for i in g for e in aristas[i]}:
+                    grupos = [g for g in grupos if g not in tocan]
+                    grupos.append(({f}.union(*(g for g, _ in tocan)), max(r for _, r in tocan)))
+                    usadas.add(f)
+                    cambia = True
+        return grupos

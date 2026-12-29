@@ -72,6 +72,38 @@ If only `near=((x, y, z), distance)` is left, the selection depends on fixed coo
 - Two touching bodies are **not** bonded until you use `bond`. There is no contact with separation or friction.
 - `import_cad` reads STEP, IGES and BREP files.
 
+### Preparing the geometry
+
+The **Prepare** group looks for what usually has to be fixed before meshing. Every tool works in the same way:
+
+1. Choose the tool and press **Find**. The bodies become transparent and what was found is shown in pink.
+2. Click what you want, in the view or in the list. It turns green; another click leaves it out.
+3. Press the confirmation button, for example **Bond (2)**. Only then is the model changed, with new lines in the script. **Cancel** leaves everything as it was.
+
+| Tool | What it finds | What it does when you confirm |
+|---|---|---|
+| Bond contacts | Bodies that touch and are not bonded | Bonds them; each one keeps its material |
+| Imprint contacts | The same contacts | Marks the outline of each body on the other, without bonding them |
+| Interference | Bodies that occupy the same space | The larger one loses the common volume; of two identical ones, one is deleted |
+| Clearance | Bodies closer than a maximum gap | The smaller one moves until it touches the other |
+| Fill holes | Round holes: through, blind or stepped | Closes them |
+| Show bonded bodies | Bodies already bonded | Nothing: it only shows them |
+
+**Remove faces** is for other details, such as a boss or a slot: select all their faces yourself. It cannot remove fillets. Fill holes and remove faces before splitting or bonding the body.
+
+In a script, the searches return a list and do not change the model:
+
+```python
+for c in m.find_contacts():
+    print(c.text)
+    m.bond(*c.bodies)
+for g in m.find_gaps(max_gap=0.1):
+    m.close_gap(*g.bodies)          # the second one moves
+for h in m.find_holes(max_radius=2):
+    m.remove_faces(h.bodies[0], h.faces)
+m.imprint(plate, block)
+```
+
 As the model is a script, you can use loops and formulas:
 
 ```python

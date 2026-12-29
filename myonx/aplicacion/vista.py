@@ -11,6 +11,7 @@ from PySide6.QtCore import QEvent, Qt, Signal
 FONDO = "#f4f5f7"
 SOLIDO = "#b8c4d2"
 ELEGIDO = "#f5a623"
+HALLADO, CONFIRMADO = "#e6007e", "#00a651"  # lo que encontró una búsqueda y lo que se elige de ello
 BORDE = "#38424e"
 MARCAS = {"support": "#2e7dd1", "load": "#d64545", "termica": "#e07b1f"}
 # Los doce colores de "turbo" sin el primero ni el último, que son los más oscuros.
@@ -71,6 +72,7 @@ class Vista(QtInteractor):
 
     elegido = Signal()
     sonda = Signal(str)
+    toco_hallazgo = Signal(int)  # posición del hallazgo bajo el clic, durante una revisión
     pide_menu = Signal(object, object)  # cuerpo bajo el clic derecho (None si no hay) y punto de la pantalla
 
     def __init__(self, padre=None, **opciones):
@@ -81,6 +83,7 @@ class Vista(QtInteractor):
         self.modo_seleccion = "faces"
         self.seleccion = []  # [(dim, id)]; un cuerpo es (3, su posición en la lista)
         self._dibujo = None  # geometría que se puede elegir
+        self._revision = None  # (caras de cada hallazgo, los elegidos)
         self._resultado = None
         self._presion = None
         self._malla = None
@@ -115,7 +118,11 @@ class Vista(QtInteractor):
 
     def clic(self, x, y):
         """Elige lo que hay en un punto de la ventana, en píxeles desde abajo a la izquierda."""
-        if self._resultado is not None:
+        if self._revision is not None:
+            k = self._hallazgo_en(x, y)
+            if k is not None:
+                self.toco_hallazgo.emit(k)
+        elif self._resultado is not None:
             self._leer(x, y)
         elif self._dibujo is not None:
             cual = self._que_hay(x, y)
@@ -226,6 +233,7 @@ class Vista(QtInteractor):
         for w in list(self.renderer.actors):
             self.remove_actor(w, render=False)
         self._actores, self._dibujo, self._malla, self._resultado = {}, None, None, None
+        self._revision = None
 
     def mostrar_geometria(self, modelo, encuadrar=False):
         self.limpiar()
@@ -271,6 +279,40 @@ class Vista(QtInteractor):
             name=nombre, pickable=False, render=False, reset_camera=False,
         )  # fmt: skip
         _adelantar(a)
+
+    # ---- revisión de una búsqueda ------------------------------------------------------
+    def revisar(self, grupos, elegidos=()):
+        """Deja los cuerpos transparentes y resalta las caras de cada hallazgo, con otro color si está elegido."""
+        self._revision = [set(g) for g in grupos], set(elegidos)
+        self._actores["faces"].prop.opacity = 0.15
+        for nombre in ("hallados", "confirmados"):
+            self.remove_actor(nombre, render=False)
+        verdes = set().union(*(g for k, g in enumerate(self._revision[0]) if k in self._revision[1]), set())
+        rosas = set().union(*self._revision[0], set()) - verdes
+        for ids, color, nombre in ((rosas, HALLADO, "hallados"), (verdes, CONFIRMADO, "confirmados")):
+            if ids:
+                self._resaltar(2, sorted(ids), color, nombre)
+        self.render()
+
+    def _hallazgo_en(self, x, y):
+        """El hallazgo bajo el clic. Si varios comparten la cara, primero uno sin elegir."""
+        cerca = None
+        for nombre in ("hallados", "confirmados"):
+            actor = self.renderer.actors.get(nombre)
+            if actor is None:
+                continue
+            actor.SetPickable(True)
+            celda, punto = self._tocar(x, y, actor)
+            actor.SetPickable(False)
+            if celda is not None:
+                fondo = self._proyectar(punto[None])[1][0]
+                if cerca is None or fondo < cerca[0]:
+                    cerca = fondo, int(actor.mapper.dataset.cell_data["cara"][celda])
+        if cerca is None:
+            return None
+        grupos, elegidos = self._revision
+        con = [k for k, g in enumerate(grupos) if cerca[1] in g]
+        return next((k for k in con if k not in elegidos), con[0])
 
     def _pintar_seleccion(self):
         for d in range(4):
