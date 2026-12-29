@@ -19,6 +19,23 @@ def informar(texto):
         _oyente(texto)
 
 
+def con_advertencias(f):
+    """Corre `f` y devuelve (resultado, advertencias que dio)."""
+    dadas = []
+
+    def oir(texto):
+        if texto.startswith("Warning"):
+            dadas.append(texto)
+        if anterior is not None:
+            anterior(texto)
+
+    anterior = escuchar(oir)
+    try:
+        return f(), dadas
+    finally:
+        escuchar(anterior)
+
+
 class Avance:
     """Avisa de una tarea de muchos pasos, sin pasar de un aviso por intervalo."""
 

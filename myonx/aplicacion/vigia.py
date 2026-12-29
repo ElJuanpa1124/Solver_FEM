@@ -1,17 +1,21 @@
 """Sigue al script del usuario mientras corre: cuenta lo que hace, lo detiene donde toca y guarda
-las temperaturas ya calculadas para no repetirlas.
+las mallas y las temperaturas ya calculadas para no repetirlas.
 """
 
 from __future__ import annotations
 
 import ast
+import contextlib
 import functools
 import hashlib
 import os
 import pickle
 import sys
 import time
+import types
 from pathlib import Path
+
+import gmsh
 
 from .. import __version__
 from ..archivos import localizar
@@ -26,7 +30,7 @@ TODOS = (*TERMICOS, "solve")
 CALCULOS = {"": TODOS, "thermal": TERMICOS, "structural": ("solve",)}  # los de cada apartado
 SIN_CALCULAR = ("geometria", "solidos")  # modos que no llegan a ningún cálculo
 LENTAS = ("generate_mesh", "solve", "solve_thermal", "solve_transient")
-ESPACIO = 1e9  # bytes que pueden ocupar las temperaturas guardadas
+ESPACIO = 1e9  # bytes que pueden ocupar las mallas guardadas, y otro tanto las temperaturas
 SALTADO = "– not needed in this step"
 CALLADAS = ("faces", "edges", "points", "quality", "close")
 
@@ -81,11 +85,72 @@ Pendiente.__hash__ = object.__hash__
 
 _actual = None  # el vigía en curso; el gancho de auditoría no se puede quitar
 _enganchado = False
+_de_inicio = frozenset()  # los módulos que ya estaban antes de correr un script
 
 
 def _auditar(evento, argumentos):
     if evento == "open" and _actual is not None:
         _actual.abrio(*argumentos[:2])
+
+
+class Guardados:
+    """Mallas y temperaturas de corridas anteriores, un archivo por cada una."""
+
+    def __init__(self, carpeta):
+        self.carpeta = carpeta
+
+    def leer(self, clave):
+        """Lo guardado con esa clave, o None si no está o no se puede leer."""
+        ruta = self.carpeta / clave
+        try:
+            with open(ruta, "rb") as f:
+                dato = pickle.load(f)
+        except Exception:  # un archivo dañado puede dar cualquier error: se calcula otra vez
+            return None
+        with contextlib.suppress(OSError):
+            os.utime(ruta)  # las más viejas son las que hace más que no se usan
+        return dato
+
+    def guardar(self, clave, dato):
+        """Guarda, y borra lo más viejo de su clase si se pasa de ESPACIO. Si algo falla, solo no guarda."""
+        ruta = self.carpeta / clave
+        aparte = ruta.with_suffix(".nuevo")
+        try:
+            with open(aparte, "wb") as f:
+                pickle.dump(dato, f, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(aparte, ruta)
+            archivos = sorted((r.stat().st_mtime_ns, r.stat().st_size, r) for r in self.carpeta.glob(clave.split("-")[0] + "-*"))
+            total = sum(n for _, n, _ in archivos)
+            for _, n, r in archivos:
+                if total > ESPACIO and r != ruta:
+                    total -= n
+                    r.unlink(missing_ok=True)
+        except Exception:
+            with contextlib.suppress(OSError):
+                aparte.unlink(missing_ok=True)
+
+
+class _Mallas:
+    """Las mallas entre lo guardado. No se usan si el script maneja Gmsh por su cuenta: podría cambiar la malla."""
+
+    def __init__(self, guardados, codigo, fuera):
+        self.guardados, self.codigo, self.fuera = guardados, codigo, fuera
+
+    def _aparte(self):
+        if "gmsh" in self.codigo:
+            return True
+        modulos = [m for n, m in list(sys.modules.items()) if n not in _de_inicio]
+        return any(
+            any(x is gmsh for x in list(vars(m).values())) and not str(getattr(m, "__file__", "")).startswith(self.fuera)
+            for m in modulos if isinstance(m, types.ModuleType)
+        )  # fmt: skip
+
+    def leer(self, clave):
+        return None if self._aparte() else self.guardados.leer(f"malla-{clave[:32]}")
+
+    def guardar(self, clave, dato):
+        if not self._aparte():
+            self.guardados.guardar(f"malla-{clave[:32]}", dato)
 
 
 class Vigia:
@@ -97,7 +162,7 @@ class Vigia:
 
     def __init__(self, codigo, archivo, modo, apartado="", guardados=None, de_verdad=False):
         self.codigo, self.archivo, self.modo, self.apartado = codigo, archivo, modo, apartado
-        self.guardados, self.de_verdad = guardados, de_verdad
+        self.guardados, self.de_verdad = Guardados(guardados) if guardados else None, de_verdad
         self.modelos, self.resultados, self.interpoladas = [], [], []
         self.pendientes = 0
         self._originales, self._nivel, self._abierta = [], 0, False
@@ -275,53 +340,40 @@ class Vigia:
             except OSError:
                 archivos.append((r, 0, 0))
         dato = repr((__version__, self.archivo, nombre, self._llamadas, archivos, antes))
-        return self.guardados / f"termico-{hashlib.sha256(dato.encode()).hexdigest()[:32]}"
+        return f"termico-{hashlib.sha256(dato.encode()).hexdigest()[:32]}"
 
     def _termico(self, nombre, original, modelo, a, k, volver_a_calcular):
         """Resuelve las temperaturas, o las lee si nada de lo que las produce ha cambiado."""
-        ruta = self._clave(nombre) if self.guardados else None
-        if self.modo in SIN_CALCULAR and not (self.de_verdad and ruta and ruta.is_file()):
-            if self.de_verdad:
-                raise Alto  # el script necesita temperaturas que aún no se han calculado
+        clave = self._clave(nombre) if self.guardados else None
+        if self.modo in SIN_CALCULAR and not self.de_verdad:
             self.pendientes += 1
             return Pendiente()
-        if ruta and not volver_a_calcular and ruta.is_file():
-            with open(ruta, "rb") as f:
-                r = pickle.load(f)
+        r = self.guardados.leer(clave) if clave and not volver_a_calcular else None
+        if r is not None:
             r.model = modelo
             self.decir("  Using the temperatures already computed")
             return r
+        if self.modo in SIN_CALCULAR:
+            raise Alto  # el script necesita temperaturas que aún no se han calculado
         if not (volver_a_calcular or self.modo in ("temperaturas", "solve") or self.de_verdad):
             self.pendientes += 1
             return Pendiente()
         r = original(modelo, *a, **k)
-        if ruta:
+        if clave:
             r.model = None
-            aparte = ruta.with_suffix(".nuevo")
-            with open(aparte, "wb") as f:
-                pickle.dump(r, f, protocol=pickle.HIGHEST_PROTOCOL)
-            os.replace(aparte, ruta)
-            self._recortar(ruta)
+            self.guardados.guardar(clave, r)
             r.model = modelo
         return r
 
-    def _recortar(self, ultimo):
-        """Borra las temperaturas guardadas más viejas cuando ocupan más de ESPACIO."""
-        archivos = sorted(self.guardados.glob("termico-*"), key=lambda r: r.stat().st_mtime_ns)
-        total = sum(r.stat().st_size for r in archivos)
-        for r in archivos:
-            if total > ESPACIO and r != ultimo:
-                total -= r.stat().st_size
-                r.unlink(missing_ok=True)
-
     # ---- enganche -------------------------------------------------------------------------
     def __enter__(self):
-        global _actual, _enganchado
+        global _actual, _enganchado, _de_inicio
         from ..geometria import SolidModel
 
         if not _enganchado:
             sys.addaudithook(_auditar)
             _enganchado = True
+            _de_inicio = frozenset(sys.modules)
 
         def cambiar(clase, nombre, nueva):
             self._originales.append((clase, nombre, clase.__dict__[nombre]))
@@ -342,6 +394,8 @@ class Vigia:
                     f = especiales[n](original)
                 cambiar(clase, n, self.contar(n, f))
             cambiar(clase, "__init__", self._al_crear(clase.__init__))
+        if self.guardados:
+            cambiar(SolidModel, "_guardadas", _Mallas(self.guardados, self.codigo, self._fuera))
         self._oyente = escuchar(lambda t: self.decir(t if t.startswith(" ") else f"  {t}"))
         _actual = self
         return self

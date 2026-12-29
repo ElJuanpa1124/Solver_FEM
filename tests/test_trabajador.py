@@ -1,12 +1,15 @@
 import os
 import pickle
+import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from myonx.aplicacion.trabajador import ejecutar
+from myonx.aplicacion.vigia import Guardados
 from myonx.geometria import SolidModel
+from myonx.mallador import Mallador
 
 EJEMPLOS = Path(__file__).parent.parent / "ejemplos"
 
@@ -154,7 +157,7 @@ def test_cada_analisis_con_su_malla(tmp_path, capsys):
     assert resumen(correr_apartado(tmp_path, PLACA, "mesh", "thermal")) == ({"thermal"}, [])
     # La malla estructural no obliga a resolver el térmico.
     assert resumen(correr_apartado(tmp_path, PLACA, "mesh", "structural")) == ({"structural"}, [])
-    assert not list((tmp_path / "guardados").iterdir())
+    assert not list((tmp_path / "guardados").glob("termico-*"))
     assert resumen(correr_apartado(tmp_path, PLACA, "solve", "thermal")) == ({"thermal"}, ["termico"])
     capsys.readouterr()
     e = correr_apartado(tmp_path, PLACA, "temperaturas", "structural")
@@ -168,6 +171,142 @@ def test_cada_analisis_con_su_malla(tmp_path, capsys):
     todo = correr_apartado(tmp_path, PLACA, "solve", "")
     assert resumen(todo) == ({"thermal", "structural"}, ["termico", "r"])
     assert e["resultados"][1]["campos"]["vm"] == pytest.approx(todo["resultados"][1]["campos"]["vm"], rel=1e-6)
+
+
+@pytest.fixture
+def mallados(monkeypatch):
+    """Cuántas veces se malló de verdad."""
+    veces, generar = [], Mallador.generar
+    monkeypatch.setattr(Mallador, "generar", lambda *a: (veces.append(1), generar(*a))[1])
+    return veces
+
+
+PIEZA = """
+from myonx import SolidModel
+d = 0.3
+m = SolidModel()
+a = m.box((0, 0, 0), (1, 1, 1))
+m.subtract(a, m.cylinder((0.5, 0.5, -1), "z", d, 3))
+b = m.box((1, 0, 0), (1, 1, 1))
+m.bond(a, b)
+m.material("steel", 200e9, 0.3)
+m.mesh_settings(0.4)
+m.refine(m.faces(radius=d), 0.2)
+m.mapped_mesh(b, 2, 2, 2)
+m.support(m.faces(x="min"))
+m.force(m.faces(x="max"), (1e6, 0, 0))
+r = m.solve()
+"""
+
+
+def test_resolver_no_repite_la_malla(tmp_path, mallados, capsys):
+    malla = correr_apartado(tmp_path, PIEZA, "mesh", "structural")["modelos"][0]["mallas"]
+    assert len(mallados) == 1
+    capsys.readouterr()
+    e = correr_apartado(tmp_path, PIEZA, "solve", "structural")
+    salida = capsys.readouterr().out
+    assert len(mallados) == 1 and "already generated" in salida and "Info" not in salida
+    (m1,), (m2,) = malla.values(), e["modelos"][0]["mallas"].values()
+    assert np.array_equal(m1["points"], m2["points"])
+    # Las cargas, los apoyos y los materiales no tocan la malla.
+    otro = correr_apartado(tmp_path, PIEZA.replace("1e6", "2e6").replace("200e9", "100e9"), "solve", "structural")
+    assert len(mallados) == 1
+    assert otro["resultados"][0]["u"] == pytest.approx(4 * e["resultados"][0]["u"], rel=1e-6, abs=1e-15)
+    # Y resolver con la malla guardada da lo mismo que mallar otra vez.
+    for r in (tmp_path / "guardados").iterdir():
+        r.unlink()
+    de_nuevo = correr_apartado(tmp_path, PIEZA, "solve", "structural")
+    assert len(mallados) == 2
+    assert np.array_equal(de_nuevo["resultados"][0]["u"], e["resultados"][0]["u"])
+
+
+@pytest.mark.parametrize(
+    "antes, despues",
+    [
+        ("d = 0.3", "d = 0.31"),
+        ("settings(0.4)", "settings(0.4, order=1)"),
+        ("settings(0.4)", "settings(0.35)"),
+        ("d), 0.2)", "d), 0.15)"),
+        ("faces(radius=d), 0.2", "faces(z='min'), 0.2"),
+        ("b, 2, 2, 2)", "b, 3, 2, 2)"),
+        ("m.support", "m.inflation(m.faces(a, x=0), 0.05, 2)\nm.support"),
+        ("m.support", "m.divide_edges(m.edges(a, x=0, y=0), 7)\nm.support"),
+        ("m.support", "m.move(a, b, vector=(1, 0, 0))\nm.support"),
+    ],
+)
+def test_lo_que_cambia_la_malla_la_repite(tmp_path, mallados, antes, despues):
+    correr_apartado(tmp_path, PIEZA, "mesh", "structural")
+    assert antes in PIEZA
+    correr_apartado(tmp_path, PIEZA.replace(antes, despues), "mesh", "structural")
+    assert len(mallados) == 2
+
+
+def test_mallas_por_partes_y_archivo_de_malla(tmp_path, mallados):
+    fin = PIEZA.index("m.support")
+    codigo = PIEZA[:fin] + "m.generate_mesh(b)\nm.generate_mesh(a)\nm.export_cad('uno.msh')\n" + PIEZA[fin:]
+
+    def contenido():
+        """Posiciones de los nodos; sus números sí pueden cambiar."""
+        return np.array([x.split() for x in Path("uno.msh").read_text().split("\n") if x.count(" ") == 2 and "." in x], float)
+
+    aqui = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        correr_apartado(tmp_path, codigo, "solve", "structural")
+        uno, n = contenido(), len(mallados)
+        Path("uno.msh").unlink()
+        correr_apartado(tmp_path, codigo, "solve", "structural")
+        # Gmsh no hizo la malla en esta corrida, pero el archivo sale igual.
+        assert len(mallados) == n == 2 and len(uno) > 1000 and np.array_equal(contenido(), uno)
+    finally:
+        os.chdir(aqui)
+
+
+def test_resolver_todo_reutiliza_las_dos_mallas(tmp_path, mallados):
+    # Con caras curvas y el tamaño automático, mallar cambia un poco las cajas que mide Gmsh.
+    codigo = PLACA.replace("m.mesh_settings(0.35)\n", "m.refine(m.faces(x='min'), 0.1)\n")
+    codigo = codigo.replace("m.analysis(\"thermal\")", "m.fillet(c, m.edges(c, direction='z'), 0.2)\nm.analysis(\"thermal\")")
+    assert "fillet" in codigo and "refine" in codigo
+    correr_apartado(tmp_path, codigo, "solve", "")
+    assert len(mallados) == 2
+    correr_apartado(tmp_path, codigo, "solve", "")
+    assert len(mallados) == 2
+
+
+def test_una_malla_guardada_que_no_se_lee_se_repite(tmp_path, mallados):
+    correr_apartado(tmp_path, PIEZA, "mesh", "structural")
+    for r in (tmp_path / "guardados").iterdir():
+        r.write_bytes(b"nada")
+    correr_apartado(tmp_path, PIEZA, "mesh", "structural")
+    assert len(mallados) == 2
+
+
+def test_si_no_se_puede_guardar_se_malla_como_siempre(tmp_path, mallados, monkeypatch):
+    def no(*a, **k):
+        raise PermissionError("locked")
+
+    with monkeypatch.context() as mp:
+        mp.setattr("myonx.aplicacion.vigia.os.replace", no)
+        mp.setattr(Path, "unlink", no)
+        g = Guardados(tmp_path)
+        g.guardar("malla-1", 3)
+        assert g.leer("malla-1") is None
+    with monkeypatch.context() as mp:
+        mp.setattr("myonx.huella.tempfile.TemporaryDirectory", no)
+        correr_apartado(tmp_path, PIEZA, "solve", "structural")
+    assert len(mallados) == 1
+
+
+def test_un_modulo_que_usa_gmsh_por_su_cuenta(tmp_path, mallados, monkeypatch):
+    monkeypatch.syspath_prepend(tmp_path)
+    (tmp_path / "ayuda_gmsh_x.py").write_text("import gmsh\ngmsh.option.setNumber('Mesh.Smoothing', 1)\n")
+    codigo = "import ayuda_gmsh_x\n" + PIEZA
+    try:
+        correr_apartado(tmp_path, codigo, "mesh", "structural")
+        correr_apartado(tmp_path, codigo, "mesh", "structural")
+        assert len(mallados) == 2
+    finally:
+        sys.modules.pop("ayuda_gmsh_x", None)
 
 
 def test_las_temperaturas_guardadas_caducan(tmp_path, capsys):
